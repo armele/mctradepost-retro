@@ -10,7 +10,6 @@ import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.controls.Text;
 import com.ldtteam.blockui.views.Box;
 import com.ldtteam.blockui.views.ScrollingList;
-import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.core.client.gui.AbstractModuleWindow;
 import net.minecraft.network.chat.Component;
@@ -86,7 +85,7 @@ public class WindowSupplyTradeModule extends AbstractModuleWindow<BuildingStatio
                 wrapperBox.setSize(wrapperBox.getParent().getWidth(), wrapperBox.getHeight());
 
                 final Text location = wrapperBox.findPaneOfTypeByID("location", Text.class);
-                location.setText(Component.literal(IColonyManager.getInstance().getColonyView(station.getColonyId(), station.getDimension()).getName() + ""));
+                location.setText(((StationView) buildingView).getEndpointDisplayName(station));
 
                 final Text status = wrapperBox.findPaneOfTypeByID("status", Text.class);
                 status.setText(Component.literal("Placeholder"));

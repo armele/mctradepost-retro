@@ -6,11 +6,13 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
 import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
+import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointConnectionState;
 import com.deathfrog.mctradepost.api.util.BuildingUtil;
 import com.deathfrog.mctradepost.api.util.MCTPInventoryUtils;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationExportModule;
-import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationImportModule;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModules;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
@@ -18,7 +20,6 @@ import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingO
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.deathfrog.mctradepost.core.colony.jobs.JobStationMaster;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -194,6 +195,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
         {
             TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Eliminating export for {}.", currentExport));
 
+            releasePaymentReservation(currentExport);
+
             boolean removed = building.getModule(MCTPBuildingModules.EXPORTS).removeExport(currentExport.getDestinationStationData(), currentExport.getTradeItem().getItemStack());
             if (removed)
             {
@@ -287,7 +290,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             // From here on, these are safe to dereference
             final StationData dest = exportData.getDestinationStationData();
-            final ITradeCapable remote = dest.getStation();
+            final ITradeEndpoint remote = dest.getEndpoint();
 
             // 2) Connection lookup or check
             final TrackConnectionResult conn = building.getTrackConnectionResult(dest);
@@ -316,10 +319,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 return state;
             }
 
-            // 6) Remote funds check
-            final boolean remoteHasFunds = remoteHasFunds(remote, exportData);
-
-            // 7) Decide next state based on supply, connection, and funds
+            // 6) Decide next state based on supply and connection before reserving buyer funds.
             if (hasExports)
             {
                 if (!stationConnected)
@@ -332,21 +332,12 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                     return StationMasterStates.CHECK_CONNECTION;
                 }
 
-                if (remoteHasFunds)
-                {
-                    TraceUtils.dynamicTrace(TRACE_STATION,
-                        () -> LOGGER.info("Supply of {} {} and necessary funds are available - mark for shipment.",
-                            exportData.getQuantity(),
-                            exportData.getTradeItem()));
-                    currentExport = exportData;
-                    return StationMasterStates.SEND_SHIPMENT;
-                }
-                else
-                {
-                    notifyInsufficientFundsAndCooldown(remote, dest, exportData);
-                    building.markTradesDirty();
-                    // keep scanning other exports
-                }
+                TraceUtils.dynamicTrace(TRACE_STATION,
+                    () -> LOGGER.info("Supply of {} {} is available - validating final dispatch conditions.",
+                        exportData.getQuantity(),
+                        exportData.getTradeItem()));
+                currentExport = exportData;
+                return StationMasterStates.SEND_SHIPMENT;
             }
             else
             {
@@ -408,9 +399,13 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
      */
     protected IAIState resolveDestinationOrEliminate(final ExportData e)
     {
-        final ITradeCapable remote = e.getDestinationStationData().getStation();
+        final ITradeEndpoint remote = e.getDestinationStationData().getEndpoint();
         if (remote == null)
         {
+            if (e.getDestinationStationData().isAdapterEndpoint())
+            {
+                return AIWorkerState.DECIDE;
+            }
             TraceUtils.dynamicTrace(TRACE_STATION,
                 () -> LOGGER.info(
                     "Export of {} for {} is no longer valid (destination station no longer exists) - marking for removal.",
@@ -455,19 +450,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     {
         if (dest.isOutpost()) return null; // outposts skip import validation
 
-        final BuildingStationImportModule remoteImport = dest.getStation().getModule(MCTPBuildingModules.IMPORTS);
-
-        if (remoteImport == null)
-        {
-            TraceUtils.dynamicTrace(TRACE_STATION,
-                () -> LOGGER.info("Export of {} for {} no longer has a valid destination station - marking for removal.",
-                    e.getTradeItem(),
-                    e.getCost()));
-            currentExport = e;
-            return StationMasterStates.ELIMINATE_OLD_ORDER;
-        }
-
-        final boolean tradeOffered = remoteImport.hasTrade(e.getTradeItem().getItemStack().copy(), e.getCost(), e.getQuantity());
+        ITradeEndpoint endpoint = dest.getEndpoint();
+        final boolean tradeOffered = endpoint != null && endpoint.acceptsImport(e.getTradeItem(), e.getCost());
 
         if (!tradeOffered)
         {
@@ -502,9 +486,9 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
      * @param e the export data to validate against the remote station.
      * @return the next AI state to transition to, or null if no transition is needed.
      */
-    protected IAIState ensureRemoteStaffedOrEliminate(final ITradeCapable remote, final ExportData e)
+    protected IAIState ensureRemoteStaffedOrEliminate(final ITradeEndpoint remote, final ExportData e)
     {
-        if (remote == null || remote.getAllAssignedCitizen().isEmpty())
+        if (remote == null || !remote.isOpenForTrade())
         {
             TraceUtils.dynamicTrace(TRACE_STATION,
                 () -> LOGGER.info("Export of {} for {} is no longer valid (remote station not staffed) - marking for removal.",
@@ -517,16 +501,37 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
         return null;
     }
 
-    protected boolean remoteHasFunds(final ITradeCapable remote, final ExportData e)
+    /**
+     * Idempotently reserves buyer funds for an export before dispatch.
+     *
+     * @param remote buyer endpoint
+     * @param e export being prepared
+     * @return {@code true} when payment is reserved
+     */
+    protected boolean reserveRemotePayment(final ITradeEndpoint remote, final ExportData e)
     {
-        final int availableRemoteFunds = BuildingUtil.availableCount(remote, new ItemStorage(BuildingMarketplace.tradeCurrency()));
-        final ICitizenData remoteWorker = remote.getAllAssignedCitizen().toArray(ICitizenData[]::new)[0];
-        final boolean ok = (availableRemoteFunds >= e.getCost()) && (remoteWorker != null);
-        if (ok) e.setInsufficientFunds(false);
+        if (e.isPaymentReserved())
+        {
+            return true;
+        }
+        final boolean ok = remote.reservePayment(e.getTransactionId(), e.getCost());
+        if (ok)
+        {
+            e.setInsufficientFunds(false);
+            e.setPaymentReserved(true);
+            building.markTradesDirty();
+        }
         return ok;
     }
 
-    protected void notifyInsufficientFundsAndCooldown(final ITradeCapable remote, final StationData dest, final ExportData e)
+    /**
+     * Records an insufficient-funds result and rate-limits the native payment request notification.
+     *
+     * @param remote buyer endpoint
+     * @param dest buyer identity
+     * @param e export that could not reserve payment
+     */
+    protected void notifyInsufficientFundsAndCooldown(final ITradeEndpoint remote, final StationData dest, final ExportData e)
     {
         e.setInsufficientFunds(true);
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Necessary funds are NOT available.", e.getTradeItem()));
@@ -568,9 +573,11 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             }
 
             int trackDistance = tcr.getRouteDistance();
-            ITradeCapable destinationBuilding = currentExport.getDestinationStationData().getStation();
-            if (!AirRouteConnection.canLaunch(building, destinationBuilding, tcr.getRoute()))
+            ITradeEndpoint destinationEndpoint = currentExport.getDestinationStationData().getEndpoint();
+            ITradeCapable destinationBuilding = destinationEndpoint instanceof ITradeCapable tradeCapable ? tradeCapable : null;
+            if (destinationEndpoint == null || (destinationBuilding != null && !AirRouteConnection.canLaunch(building, destinationBuilding, tcr.getRoute())))
             {
+                releasePaymentReservation(currentExport);
                 job.clearGasShortage();
                 currentRemoteStation = currentExport.getDestinationStationData();
                 tcr.setConnected(false);
@@ -583,6 +590,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 AirRouteConnection.departureBay((net.minecraft.server.level.ServerLevel) world, tcr.getRoute());
             if (gasCost > 0 && (departureBay == null || departureBay.drainGas(gasCost, true) < gasCost))
             {
+                releasePaymentReservation(currentExport);
                 if (job.noteGasShortage(MCTPConfig.gasComplaintAttempts.get()))
                     worker.getCitizenData().triggerInteraction(new StandardInteraction(
                         net.minecraft.network.chat.Component.translatable(com.deathfrog.mctradepost.apiimp.initializer.MCTPInteractionInitializer.NO_LIFTING_GAS), ChatPriority.BLOCKING));
@@ -592,6 +600,16 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             }
             job.clearGasShortage();
 
+            if (!reserveRemotePayment(destinationEndpoint, currentExport))
+            {
+                notifyInsufficientFundsAndCooldown(destinationEndpoint,
+                    currentExport.getDestinationStationData(), currentExport);
+                building.markTradesDirty();
+                currentExport = null;
+                incrementActionsDoneAndDecSaturation();
+                return AIWorkerState.DECIDE;
+            }
+
             final ItemStack cargoCopy = currentExport.getTradeItem().getItemStack().copy();
             ItemStorage removeFromStorage = new ItemStorage(cargoCopy.copy(), currentExport.getQuantity());
             ItemStorage refundIfNeeded = new ItemStorage(cargoCopy.copy(), currentExport.getQuantity());
@@ -599,8 +617,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             // Remove the outbound export from this building/worker
             if (MCTPInventoryUtils.combinedInventoryRemoval(building, removeFromStorage, currentExport.getQuantity())) 
             {
-                // Remove the inbound payment from remote building/worker.
-                if (!MCTPInventoryUtils.combinedInventoryRemoval(currentExport.getDestinationStationData().getStation(), new ItemStorage(BuildingMarketplace.tradeCurrency()), currentExport.getCost()))
+                if (!currentExport.isPaymentReserved())
                 {
                     TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} send shipment: Receiving station no longer has adequate funds.  Restoring items.", building.getColony().getID()));
                     MCTPInventoryUtils.insertOrDropByQuantity(building, refundIfNeeded);
@@ -614,8 +631,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 if (gasCost > 0 && gasDebited < gasCost)
                 {
                     MCTPInventoryUtils.insertOrDropByQuantity(building, refundIfNeeded);
-                    MCTPInventoryUtils.insertOrDropByQuantity(currentExport.getDestinationStationData().getStation(),
-                        new ItemStorage(BuildingMarketplace.tradeCurrency(), currentExport.getCost()));
+                    releasePaymentReservation(currentExport);
                     currentExport = null;
                     incrementActionsDoneAndDecSaturation();
                     return AIWorkerState.DECIDE;
@@ -628,6 +644,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             else
             {
                 TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} send shipment: No longer enough {} in worker inventory to ship.", building.getColony().getID(), currentExport.getTradeItem().getItem()));
+                releasePaymentReservation(currentExport);
                 currentExport = null;
                 return AIWorkerState.DECIDE;
             }
@@ -660,6 +677,27 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
+     * Releases a buyer reservation associated with an export that will not dispatch and rotates the transaction identity so the
+     * recurring export can make a fresh attempt.
+     *
+     * @param exportData export whose reservation should be released
+     */
+    protected void releasePaymentReservation(ExportData exportData)
+    {
+        if (exportData == null || !exportData.isPaymentReserved())
+        {
+            return;
+        }
+        ITradeEndpoint endpoint = exportData.getDestinationStationData().getEndpoint();
+        if (endpoint != null)
+        {
+            endpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
+            exportData.abortUnlaunchedTransaction();
+            building.markTradesDirty();
+        }
+    }
+
+    /**
      * Determines whether there is a station with an unknown track connection status
      * that should be checked. Iterates through all colonies and their buildings to
      * find stations. If a station is found with an unknown track connection status,
@@ -672,6 +710,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     protected boolean shouldCheckConnection() 
     { 
 
+        final long now = world.getGameTime();
         List<IBuilding> checklist = new ArrayList<>();
 
         for (IColony colony : IColonyManager.getInstance().getAllColonies())
@@ -724,7 +763,6 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             }
         }
 
-        final long now = world.getGameTime();
         checklist.sort((firstBuilding, secondBuilding) ->
         {
             StationData firstStation = this.building.getStationAt(new StationData((ITradeCapable) firstBuilding).getDimensionalPosition());
@@ -787,6 +825,22 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Last checked {} {} ticks ago - not checking yet.",  building.getColony().getID(), tcBuildingPos, lastCheckAge));
         }
 
+        List<StationData> adapterCandidates = TradeEndpointRegistry.getDiscoverableEndpoints();
+        for (StationData candidate : adapterCandidates)
+        {
+            if (!candidate.getDimension().equals(building.getColony().getDimension()))
+            {
+                continue;
+            }
+            TrackConnectionResult adapterResult = building.getTrackConnectionResult(candidate);
+            if (adapterResult == null
+                || adapterResult.ageOfCheck(now) > MCTPConfig.trackValidationFrequency.get())
+            {
+                currentRemoteStation = candidate;
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -801,14 +855,20 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     {
         currentTargetWalkingPosition = null;
 
-        if (currentRemoteStation != null)
+        final StationData localCurrentRemoteStation = currentRemoteStation;
+
+        if (localCurrentRemoteStation != null)
         {
-            if (!building.shouldAttemptConnection(currentRemoteStation))
+            boolean wasConnected = building.getTrackConnectionResult(localCurrentRemoteStation) != null
+                && building.getTrackConnectionResult(localCurrentRemoteStation).connected;
+            boolean liveAdapterCandidate = localCurrentRemoteStation.isAdapterEndpoint()
+                && localCurrentRemoteStation.getEndpoint() != null;
+            if (!building.shouldAttemptConnection(localCurrentRemoteStation) && !liveAdapterCandidate)
             {
                 currentRemoteStation = null;
                 return AIWorkerState.DECIDE;
             }
-            TrackConnectionResult connectionResult = building.getTrackConnectionResult(currentRemoteStation);
+            TrackConnectionResult connectionResult = building.getTrackConnectionResult(localCurrentRemoteStation);
 
             if (connectionResult == null || !connectionResult.connected)
             {
@@ -818,9 +878,9 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                         building.getColony().getID(),
                         hasNoCachedResult ? "No" : "Disconnected",
                         building.getRailStartPosition(),
-                        currentRemoteStation.getRailStartPosition()));
-                connectionResult = TrackRouteConnection.findRoute(building, currentRemoteStation, hasNoCachedResult);
-                building.putTrackConnectionResult(currentRemoteStation, connectionResult);
+                        localCurrentRemoteStation.getRailStartPosition()));
+                connectionResult = TrackRouteConnection.findRoute(building, localCurrentRemoteStation, hasNoCachedResult);
+                building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
             }
             else
             {
@@ -830,7 +890,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                     ? TrackPathConnection.validateExistingPath(world, connectionResult)
                     : TrackRouteConnection.validateExistingRoute(world.getServer(), connectionResult);
                 isValid = isValid && AirRouteConnection.validateCachedRoute(building,
-                    currentRemoteStation.getStation(), connectionResult.getRoute());
+                    localCurrentRemoteStation.getStation(), connectionResult.getRoute());
 
                 if (!isValid)
                 {
@@ -843,25 +903,65 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 }
 
                 connectionResult.setConnected(isValid);
-                building.putTrackConnectionResult(currentRemoteStation, connectionResult);
+                building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
             }
 
             if (connectionResult.connected)
             {
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is connected!", building.getColony().getID(), currentRemoteStation));
+                if (localCurrentRemoteStation.isAdapterEndpoint() && !building.hasStationAt(localCurrentRemoteStation))
+                {
+                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
+                    StationData localStation = new StationData(building);
+                    if (endpoint == null || !endpoint.mayConnect(localStation))
+                    {
+                        connectionResult.setConnected(false);
+                        building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
+                        if (endpoint != null)
+                        {
+                            endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.DISCONNECTED);
+                        }
+                    }
+                    else
+                    {
+                        building.addStation(localCurrentRemoteStation);
+                        building.setConnectionAttempt(localCurrentRemoteStation, true);
+                        endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.CONNECTED);
+                    }
+                }
+                else if (localCurrentRemoteStation.isAdapterEndpoint())
+                {
+                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
+                    if (endpoint != null)
+                    {
+                        endpoint.onConnectionUpdated(new StationData(building), TradeEndpointConnectionState.CONNECTED);
+                    }
+                }
+                if (connectionResult.connected)
+                {
+                    TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is connected!", building.getColony().getID(), localCurrentRemoteStation));
 
-                AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(),
-                        player -> {
-                            if (player != null)
-                            {
-                                MCTPAdvancementTriggers.COLONY_CONNECTED.get().trigger(player);
-                            }
-                        });
+                    AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(),
+                            player -> {
+                                if (player != null)
+                                {
+                                    MCTPAdvancementTriggers.COLONY_CONNECTED.get().trigger(player);
+                                }
+                            });
+                }
             }
             else
             {
+                if (localCurrentRemoteStation.isAdapterEndpoint())
+                {
+                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
+                    if (endpoint != null)
+                    {
+                        endpoint.onConnectionUpdated(new StationData(building), wasConnected
+                            ? TradeEndpointConnectionState.INVALIDATED : TradeEndpointConnectionState.DISCONNECTED);
+                    }
+                }
                 final TrackConnectionResult logResult = connectionResult;
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is NOT connected. Closest track found at {}", building.getColony().getID(), currentRemoteStation, logResult.closestPoint));
+                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is NOT connected. Closest track found at {}", building.getColony().getID(), localCurrentRemoteStation, logResult.closestPoint));
             }
         }
         

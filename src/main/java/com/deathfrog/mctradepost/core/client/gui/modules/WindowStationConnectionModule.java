@@ -31,8 +31,6 @@ import com.ldtteam.blockui.controls.ItemIcon;
 import com.ldtteam.blockui.controls.Text;
 import com.ldtteam.blockui.views.Box;
 import com.ldtteam.blockui.views.ScrollingList;
-import com.minecolonies.api.colony.IColonyManager;
-import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.core.client.gui.AbstractModuleWindow;
 import net.minecraft.network.chat.Component;
@@ -179,16 +177,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
                 wrapperBox.setSize(wrapperBox.getParent().getWidth(), wrapperBox.getHeight());
 
                 final Text location = wrapperBox.findPaneOfTypeByID("location", Text.class);
-                IColonyView colonyView = IColonyManager.getInstance().getColonyView(station.getColonyId(), station.getDimension());
-                if (colonyView != null) 
-                {
-                    boolean isOutpost = station.isOutpost();
-                    location.setText(Component.literal(colonyView.getName() + (isOutpost ? ": Outpost" : "")));
-                }
-                else
-                {
-                    location.setText(Component.literal("Unknown Colony (ID: " + station.getColonyId() + ")"));
-                }
+                location.setText(((StationView) buildingView).getEndpointDisplayName(station));
 
                 final Text status = wrapperBox.findPaneOfTypeByID("status", Text.class);
                 final Image statusIcon = wrapperBox.findPaneOfTypeByID("connectionIcon", Image.class);

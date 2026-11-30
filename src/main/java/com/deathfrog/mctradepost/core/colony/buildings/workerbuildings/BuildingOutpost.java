@@ -35,6 +35,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModul
 import com.deathfrog.mctradepost.core.colony.requestsystem.IRequestSatisfaction;
 import com.deathfrog.mctradepost.core.colony.requestsystem.resolvers.OutpostRequestResolver;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.NativeTradeTransactionLedger;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
@@ -97,6 +98,7 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
     protected Set<BlockPos> bootstrappedChildren = new HashSet<>();
     private boolean initialConstructionPending = false;
     private boolean initialRepairQueued = false;
+    private final NativeTradeTransactionLedger tradeTransactionLedger = new NativeTradeTransactionLedger();
 
 
     // Map of request tokens to shipment tracking objects.
@@ -119,6 +121,13 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
     {
         // super(colony, pos, schematicName, maxLevel);
         super(colony, pos);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public NativeTradeTransactionLedger getTradeTransactionLedger()
+    {
+        return tradeTransactionLedger;
     }
 
 
@@ -292,6 +301,7 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
      * @param provider The holder lookup provider for item and block references.
      * @return the serialized NBT tag.
      */
+    @SuppressWarnings("null")
     @Override
     public CompoundTag serializeNBT(HolderLookup.Provider provider)
     {
@@ -315,6 +325,7 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
         compound.putBoolean(TAG_CHILD_BOOTSTRAP_COMPLETE, childBootstrapComplete);
         compound.putBoolean(TAG_INITIAL_CONSTRUCTION_PENDING, initialConstructionPending);
         compound.putBoolean(TAG_INITIAL_REPAIR_QUEUED, initialRepairQueued);
+        compound.put(NativeTradeTransactionLedger.NBT_TAG, tradeTransactionLedger.serializeNBT());
         if (!bootstrappedChildren.isEmpty())
         {
             final ListTag children = new ListTag();
@@ -342,6 +353,7 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
     public void deserializeNBT(HolderLookup.Provider provider, CompoundTag compound) 
     {
         super.deserializeNBT(provider, compound);
+        tradeTransactionLedger.deserializeNBT(compound.getCompound(NativeTradeTransactionLedger.NBT_TAG), getColony().getDay());
         BlockPos buildingId = BlockPosUtil.read(compound, TAG_CONNECTED_STATION);
         if (!BlockPos.ZERO.equals(buildingId))
         {

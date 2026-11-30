@@ -5,6 +5,8 @@ import java.util.Objects;
 import javax.annotation.Nonnull;
 
 import com.deathfrog.mctradepost.api.util.BuildingUtil;
+import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
@@ -79,6 +81,10 @@ public class StationData
      */
     public ITradeCapable getStation()
     {
+        if (colonyId < -1)
+        {
+            return null;
+        }
         if (ServerLifecycleHooks.getCurrentServer() == null)
         {
             // Safeguard against possible NPE in getColonyByPosFromDim
@@ -96,6 +102,30 @@ public class StationData
         ITradeCapable station = (ITradeCapable) colony.getServerBuildingManager().getBuilding(buildingposition);
 
         return station;
+    }
+
+    /**
+     * Resolves either a native MineColonies station or a live adapter endpoint.
+     *
+     * @return resolved endpoint, or {@code null} when it is missing or not yet registered
+     */
+    public ITradeEndpoint getEndpoint()
+    {
+        if (colonyId < -1)
+        {
+            return TradeEndpointRegistry.resolve(this);
+        }
+        return getStation();
+    }
+
+    /**
+     * Reports whether this identity belongs to an adapter rather than a native MineColonies building.
+     *
+     * @return {@code true} for adapter-reserved identities
+     */
+    public boolean isAdapterEndpoint()
+    {
+        return colonyId < -1;
     }
 
     /**
@@ -162,7 +192,7 @@ public class StationData
     {
         BlockPos railposition = BlockPos.ZERO;
 
-        ITradeCapable building = getStation();
+        ITradeEndpoint building = getEndpoint();
         if (building != null)
         {
             railposition = building.getRailStartPosition();

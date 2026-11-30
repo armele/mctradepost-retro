@@ -2,8 +2,10 @@ package com.deathfrog.mctradepost.core.client.gui.modules;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.BuildingStationImportModuleView;
+import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData.TradeDefinition;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.TradeMessage;
+import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.controls.Button;
 import com.ldtteam.blockui.controls.ButtonImage;
@@ -159,8 +161,9 @@ public class WindowStationImportModule extends AbstractModuleWindow<BuildingStat
                 resource.setCount(moduleView.getImports().get(index).quantity());
 
                 rowPane.findPaneOfTypeByID(RESOURCE_NAME, Text.class).setText(resource.getHoverName());
-                rowPane.findPaneOfTypeByID(LABEL_PRICE, Text.class)
-                    .setText(Component.literal(String.valueOf(moduleView.getImports().get(index).price()) + "‡"));
+                final ItemStack price = new ItemStack(NullnessBridge.assumeNonnull(BuildingMarketplace.tradeCurrency()));
+                price.setCount(moduleView.getImports().get(index).price());
+                rowPane.findPaneOfTypeByID(LABEL_PRICE, ItemIcon.class).setItem(price);
                 rowPane.findPaneOfTypeByID(LABEL_QUANTITY, Text.class)
                     .setText(Component.literal(String.valueOf(moduleView.getImports().get(index).quantity()) + ""));
                 rowPane.findPaneOfTypeByID(RESOURCE_ICON, ItemIcon.class).setItem(resource);

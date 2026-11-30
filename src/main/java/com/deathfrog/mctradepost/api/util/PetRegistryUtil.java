@@ -112,7 +112,8 @@ public class PetRegistryUtil
         if (pet == null) return false;
         IBuilding b = pet.getTrainerBuilding();
         if (b == null) return false;
-        return safePetsForBuilding(b).stream().anyMatch(h -> h.uuid().equals(pet.getUUID()));
+        PetHandle currentHandle = new PetHandle(pet.getUUID(), pet.getDimension());
+        return safePetsForBuilding(b).stream().anyMatch(currentHandle::equals);
     }
 
     /**

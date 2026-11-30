@@ -73,12 +73,27 @@ public class ExportData
         INSUFFICIENT_GAS
     }
 
+    /** Persisted business role of a shipment record. */
+    public enum ShipmentKind
+    {
+        NATIVE_EXPORT,
+        OUTPOST_RETURN,
+        EXTERNAL_SOURCE_PURCHASE
+    }
+
     private final @Nonnull UUID shipmentId;
+    private @Nonnull UUID transactionId;
     private @Nullable ITradeCapable sourceStation;
     private final @Nullable StationData sourceStationData;
     private final @Nonnull StationData destinationStationData;
     private final ItemStorage tradeItem;
     private final int cost;
+    private ShipmentKind shipmentKind;
+    private @Nullable UUID sourceOfferId;
+    private int sourceOfferRevision;
+    private boolean sourceCargoReserved;
+    private boolean sourceCargoCommitted;
+    private boolean sellerPaymentNotified;
 
     // By default, ship infinitely. If set >0, the export will only be shipped shipmentCountdown number of times.
     private int shipmentCountdown = -1;
@@ -87,6 +102,11 @@ public class ExportData
     private int trackDistance = -1;
     private int lastShipDay = -1;
     private boolean insufficientFunds = false;
+    private boolean paymentReserved;
+    private boolean shipmentAccepted;
+    private boolean paymentSettled;
+    private boolean cancellationPending;
+    private boolean legacyPaymentDebited;
     private IToken<?> requestToken = null;
     private GhostCartEntity cart = null;
     private TrackRoute activeRoute = null;
@@ -140,16 +160,27 @@ public class ExportData
         boolean reverse)
     {
         this.shipmentId = shipmentId;
+        this.transactionId = shipmentId;
         this.sourceStation = sourceStation;
         this.sourceStationData = sourceStationData;
         this.destinationStationData = destinationStationData;
         this.tradeItem = tradeItem;
         this.cost = cost;
+        this.shipmentKind = reverse ? ShipmentKind.OUTPOST_RETURN : ShipmentKind.NATIVE_EXPORT;
+        this.sourceOfferId = null;
+        this.sourceOfferRevision = 0;
+        this.sourceCargoReserved = false;
+        this.sourceCargoCommitted = false;
+        this.sellerPaymentNotified = false;
         this.shipDistance = -1;
         this.trackDistance = -1;
         this.lastShipDay = -1;
         this.shipmentCountdown = -1;
         this.insufficientFunds = false;
+        this.paymentReserved = false;
+        this.shipmentAccepted = false;
+        this.paymentSettled = false;
+        this.cancellationPending = false;
         this.reverse = reverse;
         this.returnShipmentState = reverse ? ReturnShipmentState.READY : null;
         this.launchDelay = 0;
@@ -168,6 +199,107 @@ public class ExportData
     public ExportData(ITradeCapable sourceStation, @Nonnull StationData destinationStationData, ItemStorage tradeItem, int cost)
     {
         this(sourceStation, destinationStationData, tradeItem, cost, false);
+    }
+
+    /**
+     * Creates a persisted one-shot purchase whose cargo originates at an external endpoint.
+     *
+     * @param transactionId stable transaction and shipment identifier
+     * @param sourceEndpoint external seller identity
+     * @param destinationStation native buyer identity
+     * @param offerId authoritative source offer identifier
+     * @param offerRevision authoritative source offer revision
+     * @param tradeItem exact cargo and batch quantity
+     * @param cost exact whole-Trade-Coin price
+     * @return initialized external-source shipment
+     */
+    public static ExportData externalSourcePurchase(@Nonnull UUID transactionId, @Nonnull StationData sourceEndpoint,
+        @Nonnull StationData destinationStation, @Nonnull UUID offerId, int offerRevision, ItemStorage tradeItem, int cost)
+    {
+        ExportData shipment = new ExportData(transactionId, sourceEndpoint, destinationStation, tradeItem, cost, false);
+        shipment.shipmentKind = ShipmentKind.EXTERNAL_SOURCE_PURCHASE;
+        shipment.sourceOfferId = offerId;
+        shipment.sourceOfferRevision = offerRevision;
+        shipment.shipmentCountdown = 1;
+        return shipment;
+    }
+
+    /** @return persisted shipment business role */
+    public ShipmentKind getShipmentKind()
+    {
+        return shipmentKind;
+    }
+
+    /** @param shipmentKind persisted shipment business role */
+    public void setShipmentKind(@Nonnull ShipmentKind shipmentKind)
+    {
+        this.shipmentKind = Objects.requireNonNull(shipmentKind, "shipmentKind");
+    }
+
+    /** @return true when an external endpoint is the cargo source */
+    public boolean isExternalSourcePurchase()
+    {
+        return shipmentKind == ShipmentKind.EXTERNAL_SOURCE_PURCHASE;
+    }
+
+    /** @return source offer identifier, or null for other shipment kinds */
+    public @Nullable UUID getSourceOfferId()
+    {
+        return sourceOfferId;
+    }
+
+    /** @param sourceOfferId source offer identifier */
+    public void setSourceOfferId(@Nullable UUID sourceOfferId)
+    {
+        this.sourceOfferId = sourceOfferId;
+    }
+
+    /** @return source offer revision */
+    public int getSourceOfferRevision()
+    {
+        return sourceOfferRevision;
+    }
+
+    /** @param sourceOfferRevision source offer revision */
+    public void setSourceOfferRevision(int sourceOfferRevision)
+    {
+        this.sourceOfferRevision = sourceOfferRevision;
+    }
+
+    /** @return whether source cargo is reserved */
+    public boolean isSourceCargoReserved()
+    {
+        return sourceCargoReserved;
+    }
+
+    /** @param sourceCargoReserved whether source cargo is reserved */
+    public void setSourceCargoReserved(boolean sourceCargoReserved)
+    {
+        this.sourceCargoReserved = sourceCargoReserved;
+    }
+
+    /** @return whether source cargo was irreversibly committed to shipment escrow */
+    public boolean isSourceCargoCommitted()
+    {
+        return sourceCargoCommitted;
+    }
+
+    /** @param sourceCargoCommitted whether source cargo was committed */
+    public void setSourceCargoCommitted(boolean sourceCargoCommitted)
+    {
+        this.sourceCargoCommitted = sourceCargoCommitted;
+    }
+
+    /** @return whether external seller settlement was acknowledged */
+    public boolean isSellerPaymentNotified()
+    {
+        return sellerPaymentNotified;
+    }
+
+    /** @param sellerPaymentNotified whether external seller settlement was acknowledged */
+    public void setSellerPaymentNotified(boolean sellerPaymentNotified)
+    {
+        this.sellerPaymentNotified = sellerPaymentNotified;
     }
 
     public @Nonnull StationData getDestinationStationData()
@@ -207,6 +339,110 @@ public class ExportData
     public @Nonnull UUID getShipmentId()
     {
         return shipmentId;
+    }
+
+    /**
+     * Gets the stable ID of the current recurring-export dispatch attempt.
+     *
+     * @return current transaction UUID
+     */
+    public @Nonnull UUID getTransactionId()
+    {
+        return transactionId;
+    }
+
+    /**
+     * Restores the persisted current transaction ID.
+     *
+     * @param transactionId current transaction UUID
+     */
+    public void setTransactionId(@Nonnull UUID transactionId)
+    {
+        this.transactionId = transactionId;
+    }
+
+    /** @return whether buyer payment has been reserved for the active dispatch */
+    public boolean isPaymentReserved()
+    {
+        return paymentReserved;
+    }
+
+    /** @param paymentReserved whether buyer payment is reserved */
+    public void setPaymentReserved(boolean paymentReserved)
+    {
+        this.paymentReserved = paymentReserved;
+    }
+
+    /** @return whether the destination has idempotently accepted the active shipment */
+    public boolean isShipmentAccepted()
+    {
+        return shipmentAccepted;
+    }
+
+    /** @param shipmentAccepted whether the destination accepted the active shipment */
+    public void setShipmentAccepted(boolean shipmentAccepted)
+    {
+        this.shipmentAccepted = shipmentAccepted;
+    }
+
+    /** @return whether buyer payment and seller credit have completed */
+    public boolean isPaymentSettled()
+    {
+        return paymentSettled;
+    }
+
+    /** @param paymentSettled whether payment settlement completed */
+    public void setPaymentSettled(boolean paymentSettled)
+    {
+        this.paymentSettled = paymentSettled;
+    }
+
+    /** @return whether an offline adapter cancellation is awaiting payment release */
+    public boolean isCancellationPending()
+    {
+        return cancellationPending;
+    }
+
+    /** @param cancellationPending whether cancellation cleanup remains pending */
+    public void setCancellationPending(boolean cancellationPending)
+    {
+        this.cancellationPending = cancellationPending;
+    }
+
+    /** @return whether this in-transit export predates the transaction ledger */
+    public boolean isLegacyPaymentDebited()
+    {
+        return legacyPaymentDebited;
+    }
+
+    /** @param legacyPaymentDebited whether old dispatch code already removed buyer payment */
+    public void setLegacyPaymentDebited(boolean legacyPaymentDebited)
+    {
+        this.legacyPaymentDebited = legacyPaymentDebited;
+    }
+
+    /** Clears transaction state before a recurring export may dispatch again. */
+    @SuppressWarnings("null")
+    public void resetTransactionState()
+    {
+        paymentReserved = false;
+        shipmentAccepted = false;
+        paymentSettled = false;
+        transactionId = UUID.randomUUID();
+    }
+
+    /**
+     * Aborts a dispatch attempt that never entered transit and prepares the recurring export for a fresh attempt.
+     * The released transaction identifier must not be reused because native endpoint ledgers retain it as a terminal tombstone.
+     */
+    @SuppressWarnings("null")
+    public void abortUnlaunchedTransaction()
+    {
+        paymentReserved = false;
+        shipmentAccepted = false;
+        paymentSettled = false;
+        legacyPaymentDebited = false;
+        transactionId = UUID.randomUUID();
     }
 
     public int getCost()
@@ -448,7 +684,7 @@ public class ExportData
             return null;
         }
 
-        this.activeRoute = isReverse() ? route.reversed() : route;
+        this.activeRoute = travelsRouteInReverse() ? route.reversed() : route;
         updateCartForRouteDistance(this.shipDistance < 0 ? 0 : this.shipDistance);
         return cart;
     }
@@ -465,7 +701,7 @@ public class ExportData
 
         TrackConnectionResult tcr = null;
         
-        if (!isReverse())
+        if (!travelsRouteInReverse())
         {
             ITradeCapable resolvedSource = getSourceStation();
             if (resolvedSource == null)
@@ -477,21 +713,19 @@ public class ExportData
         }
         else
         {
-            ITradeCapable returnSource = this.getSourceStation();
-            if (returnSource == null)
+            StationData reverseSource = getSourceStationData();
+            if (reverseSource == null)
             {
                 TraceUtils.dynamicTrace(TRACE_CART,
-                    () -> LOGGER.warn("Continuing legacy return shipment {} without animation because its source was not persisted.",
+                    () -> LOGGER.warn("Continuing reverse-route shipment {} without animation because its source was not persisted.",
                         shipmentId));
                 return null;
             }
-
-            StationData returningLocation = new StationData(returnSource);
             ITradeCapable destinationStation = this.getDestinationStationData().getStation();
 
             if (destinationStation != null)
             {
-                tcr = destinationStationData.getStation().getTrackConnectionResult(returningLocation);
+                tcr = destinationStation.getTrackConnectionResult(reverseSource);
             }
         }
 
@@ -509,7 +743,7 @@ public class ExportData
             else
             {
                 TraceUtils.dynamicTrace(TRACE_CART, () -> LOGGER.warn("Setting path for existing cart: {}", this));
-                this.cart.setPath(tcr.path, isReverse());
+                this.cart.setPath(tcr.path, travelsRouteInReverse());
             }
         }
         else
@@ -519,6 +753,11 @@ public class ExportData
         }
 
         return cart;
+    }
+
+    private boolean travelsRouteInReverse()
+    {
+        return isReverse() || isExternalSourcePurchase();
     }
 
     /**

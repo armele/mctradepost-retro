@@ -7,12 +7,16 @@ import net.neoforged.api.distmarker.OnlyIn;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.jetbrains.annotations.NotNull;
 
@@ -23,7 +27,10 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.minecolonies.api.colony.IColonyView;
+import com.minecolonies.api.crafting.ItemStorage;
+import com.minecolonies.api.util.Utils;
 import com.minecolonies.core.colony.buildings.views.AbstractBuildingView;
 
 /*
@@ -42,6 +49,8 @@ public class StationView extends AbstractBuildingView
     protected Map<StationData, List<TrackRoute.SegmentType>> connectionModes = new HashMap<>();
     protected Map<StationData, List<ResourceLocation>> connectionDimensions = new HashMap<>();
     protected Map<StationData, RouteFailureDiagnostic> connectionFailures = new HashMap<>();
+    protected Map<StationData, Component> endpointNames = new HashMap<>();
+    protected Map<StationData, List<TradeEndpointImportOffer>> endpointOffers = new HashMap<>();
 
     public StationView(final IColonyView colony, final BlockPos location) 
     {
@@ -56,6 +65,29 @@ public class StationView extends AbstractBuildingView
     public Map<DimPos, StationData> getStations()
     {
         return stations;
+    }
+
+    /**
+     * Returns the synchronized endpoint display name with a position-based fallback.
+     *
+     * @param station endpoint identity
+     * @return safe client-visible name
+     */
+    public Component getEndpointDisplayName(StationData station)
+    {
+        return endpointNames.getOrDefault(station,
+            Component.literal("Trade endpoint " + station.getColonyId() + " at " + station.getBuildingPosition().toShortString()));
+    }
+
+    /**
+     * Returns the immutable synchronized adapter offer snapshot.
+     *
+     * @param station endpoint identity
+     * @return adapter offers, or an empty list
+     */
+    public List<TradeEndpointImportOffer> getEndpointOffers(StationData station)
+    {
+        return endpointOffers.getOrDefault(station, List.of());
     }
 
     /**
@@ -153,6 +185,8 @@ public class StationView extends AbstractBuildingView
         connectionModes.clear();
         connectionDimensions.clear();
         connectionFailures.clear();
+        endpointNames.clear();
+        endpointOffers.clear();
         final int stationsize = buf.readInt();
         for (int i = 0; i < stationsize; i++)
         {
@@ -169,6 +203,21 @@ public class StationView extends AbstractBuildingView
                     {
                         connectionAttempts.add(data);
                     }
+                    Component name = ComponentSerialization.STREAM_CODEC.decode(buf);
+                    endpointNames.put(data, name);
+                    int offerCount = buf.readVarInt();
+                    List<TradeEndpointImportOffer> offers = new ArrayList<>(offerCount);
+                    for (int offerIndex = 0; offerIndex < offerCount; offerIndex++)
+                    {
+                        UUID offerId = buf.readUUID();
+                        ItemStorage item = new ItemStorage(Utils.deserializeCodecMess(buf));
+                        int price = buf.readVarInt();
+                        int quantity = buf.readVarInt();
+                        int revision = buf.readVarInt();
+                        Component description = buf.readBoolean() ? ComponentSerialization.STREAM_CODEC.decode(buf) : null;
+                        offers.add(new TradeEndpointImportOffer(offerId, item, price, quantity, revision, description));
+                    }
+                    endpointOffers.put(data, List.copyOf(offers));
                 }
                 else
                 {

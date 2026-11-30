@@ -15,6 +15,10 @@ import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
+import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointConnectionState;
 import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.api.colony.buildings.jobs.MCTPModJobs;
 import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
@@ -32,6 +36,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingO
 import com.deathfrog.mctradepost.core.colony.requestsystem.IRequestSatisfaction;
 import com.deathfrog.mctradepost.core.colony.requestsystem.resolvers.TrainDeliveryResolver;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.NativeTradeTransactionLedger;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
@@ -63,6 +68,7 @@ import com.minecolonies.api.entity.ai.statemachine.states.IState;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.BlockPosUtil;
 import com.minecolonies.api.util.InventoryUtils;
+import com.minecolonies.api.util.Utils;
 import com.minecolonies.api.util.StatsUtil;
 import com.minecolonies.api.util.constant.TypeConstants;
 import com.minecolonies.core.colony.buildings.AbstractBuilding;
@@ -85,6 +91,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -161,6 +168,9 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      */
     private Queue<Integer> paymentRequests = new ArrayDeque<>();
 
+    /** Durable native payment and cargo idempotency records. */
+    private final NativeTradeTransactionLedger tradeTransactionLedger = new NativeTradeTransactionLedger();
+
     /**
      * Delay for spawning more visitors when a spot opens up.
      */
@@ -172,6 +182,13 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     public BuildingStation(@NotNull IColony colony, BlockPos pos)
     {
         super(colony, pos);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public NativeTradeTransactionLedger getTradeTransactionLedger()
+    {
+        return tradeTransactionLedger;
     }
 
     /**
@@ -249,6 +266,36 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
+     * Tests whether a permanently withdrawn adapter can be removed without abandoning accepted cargo.
+     *
+     * @param endpoint adapter endpoint identity
+     * @return {@code true} when all affected exports can be cancelled safely
+     */
+    public boolean canWithdrawAdapterEndpoint(StationData endpoint)
+    {
+        BuildingStationExportModule exports = getModule(MCTPBuildingModules.EXPORTS);
+        return exports == null || exports.canRemoveEndpoint(endpoint);
+    }
+
+    /**
+     * Removes a permanently withdrawn adapter endpoint and cancels its exports through the existing export module.
+     *
+     * @param endpoint adapter endpoint identity
+     * @return {@code true} when the endpoint and all affected exports were removed
+     */
+    public boolean withdrawAdapterEndpoint(StationData endpoint)
+    {
+        BuildingStationExportModule exports = getModule(MCTPBuildingModules.EXPORTS);
+        if (exports != null && !exports.removeEndpoint(endpoint))
+        {
+            return false;
+        }
+        removeStationData(endpoint);
+        markTradesDirty();
+        return true;
+    }
+
+    /**
      * Checks whether a dimension-qualified station is known to this building.
      *
      * @param station station identity to check
@@ -312,6 +359,14 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             {
                 connectionresults.remove(station);
             }
+            if (station.isAdapterEndpoint())
+            {
+                ITradeEndpoint endpoint = station.getEndpoint();
+                if (endpoint != null)
+                {
+                    endpoint.onConnectionUpdated(new StationData(this), TradeEndpointConnectionState.REMOVED);
+                }
+            }
         }
         markTradesDirty();
         BuildingStationConnectionModule module = getModule(MCTPBuildingModules.STATION_CONNECTION);
@@ -361,6 +416,23 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 removeStationData(remoteStation);
                 BuildingStation.LOGGER.warn("Failed to validate station (no server): {} - removing it.", remoteStation);
                 markTradesDirty();
+                continue;
+            }
+
+            if (remoteStation.isAdapterEndpoint())
+            {
+                ITradeEndpoint endpoint = remoteStation.getEndpoint();
+                if (endpoint == null)
+                {
+                    continue;
+                }
+                TrackConnectionResult adapterResult = getTrackConnectionResult(remoteStation);
+                if (shouldAttemptConnection(remoteStation)
+                    && (adapterResult == null || (adapterResult.connected && !adapterResult.hasUsableRouteData())))
+                {
+                    putTrackConnectionResult(remoteStation, TrackRouteConnection.findRoute(this, remoteStation, true));
+                    markTradesDirty();
+                }
                 continue;
             }
 
@@ -618,6 +690,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      * @param provider The holder lookup provider for item and block references.
      * @return The compound tag containing the serialized state of the building.
      */    
+    @SuppressWarnings("null")
     @Override
     public CompoundTag serializeNBT(final HolderLookup.Provider provider)
     {
@@ -641,6 +714,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             attemptTagList.add(station.toNBT());
         }
         compound.put(TAG_CONNECTION_ATTEMPTS, attemptTagList);
+        compound.put(NativeTradeTransactionLedger.NBT_TAG, tradeTransactionLedger.serializeNBT());
 
         if (trainDeliveryResolverToken != null)
         {
@@ -669,6 +743,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         stations.clear();
         connectionresults.clear();
         connectionAttempts.clear();
+        tradeTransactionLedger.deserializeNBT(compound.getCompound(NativeTradeTransactionLedger.NBT_TAG), getColony().getDay());
 
         ListTag stationTagList = compound.getList(TAG_STATIONS, Tag.TAG_COMPOUND);
         for (int i = 0; i < stationTagList.size(); ++i)
@@ -735,6 +810,31 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             boolean attemptConnection = shouldAttemptConnection(station.getValue());
             buf.writeNbt(station.getValue().toNBT());
             buf.writeBoolean(attemptConnection);
+            ITradeEndpoint endpoint = station.getValue().getEndpoint();
+            Component displayName = endpoint == null ? null : endpoint.getTradeEndpointDisplayName();
+            if (displayName == null)
+            {
+                displayName = Component.literal("Trade endpoint " + station.getValue().getColonyId() + " at "
+                    + station.getValue().getBuildingPosition().toShortString());
+            }
+            ComponentSerialization.STREAM_CODEC.encode(buf, displayName);
+            List<TradeEndpointImportOffer> offers = endpoint != null && station.getValue().isAdapterEndpoint()
+                ? endpoint.getImportOffers() : List.of();
+            buf.writeVarInt(offers.size());
+            for (TradeEndpointImportOffer offer : offers)
+            {
+                buf.writeUUID(offer.offerId());
+                Utils.serializeCodecMess(buf, offer.item().getItemStack());
+                buf.writeVarInt(offer.price());
+                buf.writeVarInt(offer.quantity());
+                buf.writeVarInt(offer.revision());
+                Component description = offer.description();
+                buf.writeBoolean(description != null);
+                if (description != null)
+                {
+                    ComponentSerialization.STREAM_CODEC.encode(buf, description);
+                }
+            }
         }
 
         buf.writeInt(connectionresults.size());
@@ -1161,6 +1261,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      * 
      * @param exportData the export data containing the station to ship to, the item to ship, and the cost of shipping.
      */
+    @SuppressWarnings("null")
     public void completeExport(ExportData exportData)
     {
         if (exportData.isReverse())
@@ -1168,12 +1269,42 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             completeReturnExport(exportData);
             return;
         }
+        if (exportData.isExternalSourcePurchase())
+        {
+            completeExternalSourcePurchase(exportData);
+            return;
+        }
+
+        ITradeEndpoint remoteEndpoint = exportData.getDestinationStationData().getEndpoint();
+        if (remoteEndpoint == null)
+        {
+            BuildingStationExportModule exports = getModule(MCTPBuildingModules.EXPORTS);
+            if (exportData.getDestinationStationData().isAdapterEndpoint())
+            {
+                TraceUtils.dynamicTrace(TRACE_STATION,
+                    () -> LOGGER.info("Shipment {} is waiting for its destination endpoint to register.", exportData.getShipmentId()));
+                if (exports != null)
+                {
+                    exports.deferCancellation(exportData);
+                }
+                return;
+            }
+
+            StationData removedDestination = exportData.getDestinationStationData();
+            if (exports != null)
+            {
+                exports.removeExport(exportData);
+            }
+            removeStationData(removedDestination);
+            markTradesDirty();
+            return;
+        }
 
         TraceUtils.dynamicTrace(TRACE_STATION,
             () -> LOGGER.info("Shipment completed of {} for {} at {}",
                 exportData.getTradeItem().getItem(),
                 exportData.getCost(),
-                exportData.getDestinationStationData().getStation().getPosition()));
+                remoteEndpoint.getTradeEndpointPosition()));
 
         @Nonnull ItemStack finalPayment = NullnessBridge.assumeNonnull(ItemStack.EMPTY);
 
@@ -1183,61 +1314,79 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             finalPayment = new ItemStack(NullnessBridge.assumeNonnull(coinItem), exportData.getCost());
         }
 
-        int shipmentCountdown = exportData.getShipmentCountdown();
-        if (shipmentCountdown > 0)
+        if (exportData.isLegacyPaymentDebited() && remoteEndpoint instanceof ITradeCapable nativeEndpoint
+            && nativeEndpoint.getTradeTransactionLedger() != null)
         {
-            shipmentCountdown -= 1;
-            exportData.setShipmentCountdown(shipmentCountdown);
+            nativeEndpoint.getTradeTransactionLedger().adoptLegacyReservation(nativeEndpoint,
+                exportData.getTransactionId(), exportData.getCost());
+            exportData.setPaymentReserved(true);
+            exportData.setLegacyPaymentDebited(false);
+            markTradesDirty();
         }
 
-        if (!exportData.isReverse())
+        if (!exportData.isShipmentAccepted())
         {
+            if (!remoteEndpoint.acceptShipment(exportData.getTransactionId(), exportData.getTradeItem()))
+            {
+                remoteEndpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
+                MCTPInventoryUtils.insertOrDropByQuantity(this, exportData.getTradeItem());
+                exportData.setShipDistance(-1);
+                exportData.discardCart();
+                exportData.resetTransactionState();
+                markTradesDirty();
+                return;
+            }
+            exportData.setShipmentAccepted(true);
+            markTradesDirty();
+        }
+
+        if (!exportData.isPaymentSettled())
+        {
+            if (!remoteEndpoint.commitPayment(exportData.getTransactionId(), exportData.getCost()))
+            {
+                return;
+            }
+            if (InventoryUtils.addItemStackToItemHandler(this.getItemHandlerCap(), finalPayment))
+            {
+                if (remoteEndpoint instanceof ITradeCapable nativeEndpoint)
+                {
+                    nativeEndpoint.onShipmentReceived(exportData);
+                }
+            }
+            else
+            {
+                ServerLevel level = (ServerLevel) this.getColony().getWorld();
+                BlockPos dropPos = this.getPosition();
+
+                if (level == null || dropPos == null) return;
+
+                MCTPInventoryUtils.dropItemsInWorld(level, dropPos, finalPayment);
+            }
+            exportData.setPaymentSettled(true);
+            exportData.setPaymentReserved(false);
+
+            int shipmentCountdown = exportData.getShipmentCountdown();
+            if (shipmentCountdown > 0)
+            {
+                exportData.setShipmentCountdown(shipmentCountdown - 1);
+            }
             StatsUtil.trackStatByName(this,
                 EXPORTS_SHIPPED,
                 exportData.getTradeItem().getItemStack().getHoverName(),
                 exportData.getQuantity());
-            StatsUtil.trackStatByName(exportData.getDestinationStationData().getStation(),
-                IMPORTS_RECEIVED,
-                exportData.getTradeItem().getItemStack().getHoverName(),
-                exportData.getQuantity());
-        }
-        else
-        {
-            StatsUtil.trackStatByName(exportData.getSourceStation(),
-                EXPORTS_SHIPPED,
-                exportData.getTradeItem().getItemStack().getHoverName(),
-                exportData.getQuantity());
-            StatsUtil.trackStatByName(this,
-                IMPORTS_RECEIVED,
-                exportData.getTradeItem().getItemStack().getHoverName(),
-                exportData.getQuantity());
-        }
-
-        ITradeCapable remoteStation = exportData.getDestinationStationData().getStation();
-
-        if (remoteStation == null)
-        {
-            // If the remote station has been destroyed, refund the shipped items to the shipping station.
-            // No funds will be recived (but the destination station is not refunded).
-            MCTPInventoryUtils.insertOrDropByQuantity(this, exportData.getTradeItem());
-            exportData.setShipDistance(-1);
-            if (!shouldAttemptConnection(exportData.getDestinationStationData()))
+            if (remoteEndpoint instanceof ITradeCapable nativeEndpoint)
             {
-                connectionresults.remove(exportData.getDestinationStationData());
+                StatsUtil.trackStatByName(nativeEndpoint,
+                    IMPORTS_RECEIVED,
+                    exportData.getTradeItem().getItemStack().getHoverName(),
+                    exportData.getQuantity());
             }
-            GhostCartEntity cart = exportData.getCart();
-            if (cart != null)
-            {
-                cart.discard();
-                exportData.setCart(null);
-            }
-            return;
+            markTradesDirty();
         }
-
-        MCTPInventoryUtils.insertOrDropByQuantity(remoteStation, exportData.getTradeItem());
 
         ITradeCapable exporter = exportData.isReverse() ? exportData.getSourceStation() : this;
-        ITradeCapable importer = exportData.isReverse() ? this : remoteStation;
+        ITradeCapable importer = exportData.isReverse() ? this
+            : remoteEndpoint instanceof ITradeCapable nativeEndpoint ? nativeEndpoint : null;
 
         boolean isInterColonyStationTrade = exporter instanceof BuildingStation
             && importer instanceof BuildingStation
@@ -1279,27 +1428,13 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 });
         }
 
-        // Adds to the local building inventory and calls for a pickup to the warehouse or drops on the ground if inventory is full.
-        if (InventoryUtils.addItemStackToItemHandler(this.getItemHandlerCap(), finalPayment))
-        {
-            remoteStation.onShipmentReceived(exportData);
-        }
-        else
-        {
-            ServerLevel level = (ServerLevel) this.getColony().getWorld();
-            BlockPos buildingPos = this.getPosition();
-
-            if (level != null && buildingPos != null)
-            {
-                MCTPInventoryUtils.dropItemsInWorld(level, buildingPos, finalPayment);
-            }
-        }
-
+        remoteEndpoint.onShipmentDelivered(exportData.getTransactionId());
         this.onShipmentDelivered(exportData);
 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Resetting export."));
 
         exportData.setShipDistance(-1);
+        exportData.resetTransactionState();
         if (!shouldAttemptConnection(exportData.getDestinationStationData()))
         {
             connectionresults.remove(exportData.getDestinationStationData());
@@ -1309,6 +1444,60 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         {
             cart.discard();
             exportData.setCart(null);
+        }
+    }
+
+    /**
+     * Completes cargo insertion, native buyer payment, and external seller settlement for an inbound endpoint purchase.
+     * Inventory overflow intentionally uses the native insert-or-drop behavior.
+     *
+     * @param shipment inbound external-source shipment
+     */
+    private void completeExternalSourcePurchase(ExportData shipment)
+    {
+        StationData sourceData = shipment.getSourceStationData();
+        ITradeEndpoint source = sourceData == null ? null : sourceData.getEndpoint();
+        if (source == null)
+        {
+            return;
+        }
+        if (!shipment.isShipmentAccepted())
+        {
+            if (!acceptShipment(shipment.getTransactionId(), shipment.getTradeItem()))
+            {
+                return;
+            }
+            shipment.setShipmentAccepted(true);
+            onShipmentReceived(shipment);
+            StatsUtil.trackStatByName(this,
+                IMPORTS_RECEIVED,
+                shipment.getTradeItem().getItemStack().getHoverName(),
+                shipment.getQuantity());
+            markTradesDirty();
+        }
+        if (!shipment.isPaymentSettled())
+        {
+            if (!commitPayment(shipment.getTransactionId(), shipment.getCost()))
+            {
+                return;
+            }
+            shipment.setPaymentSettled(true);
+            shipment.setPaymentReserved(false);
+            markTradesDirty();
+        }
+        if (!shipment.isSellerPaymentNotified())
+        {
+            TradeEndpointSourceResult result = source.settleExportPayment(shipment.getTransactionId(), shipment.getCost());
+            if (!result.isSuccessful())
+            {
+                return;
+            }
+            shipment.setSellerPaymentNotified(true);
+            onShipmentDelivered(shipment.getTransactionId());
+            shipment.setShipmentCountdown(0);
+            shipment.setShipDistance(-1);
+            shipment.discardCart();
+            markTradesDirty();
         }
     }
 
