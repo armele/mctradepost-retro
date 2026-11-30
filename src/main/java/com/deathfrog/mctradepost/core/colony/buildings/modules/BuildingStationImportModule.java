@@ -4,6 +4,7 @@ import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData.TradeDefinition;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.minecolonies.api.colony.buildings.modules.*;
@@ -23,6 +24,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.*;
 import java.util.function.Predicate;
+import java.nio.charset.StandardCharsets;
 
 public class BuildingStationImportModule extends AbstractBuildingModule implements IPersistentModule, IAltersRequiredItems
 {
@@ -102,6 +104,25 @@ public class BuildingStationImportModule extends AbstractBuildingModule implemen
     public int currentImportCount() 
     { 
         return importMap.size(); 
+    }
+
+    /**
+     * Creates an immutable API snapshot of the native import module without duplicating its storage.
+     *
+     * @return immutable import-offer snapshot
+     */
+    public List<TradeEndpointImportOffer> getImportOffers()
+    {
+        List<TradeEndpointImportOffer> offers = new ArrayList<>();
+        for (TradeDefinition trade : importMap.values())
+        {
+            String stableKey = trade.tradeItem().getItemStack().getItem().toString() + ":"
+                + trade.tradeItem().getItemStack().getComponentsPatch().toString();
+            UUID offerId = UUID.nameUUIDFromBytes(stableKey.getBytes(StandardCharsets.UTF_8));
+            offers.add(new TradeEndpointImportOffer(offerId, trade.tradeItem(), trade.price(), trade.quantity(),
+                Objects.hash(trade.price(), trade.quantity(), stableKey), null));
+        }
+        return List.copyOf(offers);
     }
 
     /**

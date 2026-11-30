@@ -251,6 +251,8 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.items.wrapper.InvWrapper;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -2031,6 +2033,17 @@ public class MCTradePostMod
         public static void onServerStarted(ServerStartedEvent event)
         {   
             MCTradePostMod.LOGGER.info("Server started.");
+        }
+
+        /**
+         * Drops live adapter registrations after the server stops.
+         *
+         * @param event server lifecycle event
+         */
+        @SubscribeEvent
+        public static void onServerStopped(ServerStoppedEvent event)
+        {
+            TradeEndpointRegistry.clear(event.getServer());
         }
 
     }

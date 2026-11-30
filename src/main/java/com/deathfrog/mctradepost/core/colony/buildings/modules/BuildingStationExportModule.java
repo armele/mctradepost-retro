@@ -1,5 +1,6 @@
 package com.deathfrog.mctradepost.core.colony.buildings.modules;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,6 +14,9 @@ import org.slf4j.Logger;
 
 import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
+import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointExportOffer;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
 import com.deathfrog.mctradepost.core.blocks.blockentity.MooringBayBlockEntity;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.MCTPInventoryUtils;
@@ -24,6 +28,7 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.AirRouteConnection
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.EntityAIWorkStationMaster;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
@@ -83,11 +88,23 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
 
     private static final String TAG_REVERSE = "reverse";
     private static final String TAG_SHIPMENT_ID = "shipmentId";
+    private static final String TAG_PAYMENT_RESERVED = "paymentReserved";
+    private static final String TAG_SHIPMENT_ACCEPTED = "shipmentAccepted";
+    private static final String TAG_PAYMENT_SETTLED = "paymentSettled";
+    private static final String TAG_TRANSACTION_ID = "transactionId";
+    private static final String TAG_CANCELLATION_PENDING = "cancellationPending";
+    private static final String TAG_LEGACY_PAYMENT_DEBITED = "legacyPaymentDebited";
     private static final String TAG_SOURCE_STATION = "sourceStation";
     private static final String TAG_RETURN_STATE = "returnState";
     private static final String TAG_LAUNCH_DELAY = "launchDelay";
     private static final String TAG_GAS_CHARGED = "gasCharged";
     private static final String TAG_RETURN_WAIT_REASON = "returnWaitReason";
+    private static final String TAG_SHIPMENT_KIND = "shipmentKind";
+    private static final String TAG_SOURCE_OFFER_ID = "sourceOfferId";
+    private static final String TAG_SOURCE_OFFER_REVISION = "sourceOfferRevision";
+    private static final String TAG_SOURCE_CARGO_RESERVED = "sourceCargoReserved";
+    private static final String TAG_SOURCE_CARGO_COMMITTED = "sourceCargoCommitted";
+    private static final String TAG_SELLER_PAYMENT_NOTIFIED = "sellerPaymentNotified";
 
     /**
      * Tag for the last day this export was shipped.
@@ -178,6 +195,37 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                 exportData.setInsufficientFunds(nsf);
                 exportData.setShipmentCountdown(shipmentCountdown);
                 exportData.setRequestToken(requestToken);
+                exportData.setTransactionId(compoundNBT.hasUUID(TAG_TRANSACTION_ID)
+                    ? compoundNBT.getUUID(TAG_TRANSACTION_ID) : shipmentId);
+                exportData.setPaymentReserved(compoundNBT.getBoolean(TAG_PAYMENT_RESERVED));
+                exportData.setShipmentAccepted(compoundNBT.getBoolean(TAG_SHIPMENT_ACCEPTED));
+                exportData.setPaymentSettled(compoundNBT.getBoolean(TAG_PAYMENT_SETTLED));
+                exportData.setCancellationPending(compoundNBT.getBoolean(TAG_CANCELLATION_PENDING));
+                exportData.setLegacyPaymentDebited(compoundNBT.getBoolean(TAG_LEGACY_PAYMENT_DEBITED)
+                    || (!compoundNBT.contains(TAG_TRANSACTION_ID) && shipDistance >= 0 && !reverse));
+                ExportData.ShipmentKind defaultKind = reverse ? ExportData.ShipmentKind.OUTPOST_RETURN
+                    : ExportData.ShipmentKind.NATIVE_EXPORT;
+                if (compoundNBT.contains(TAG_SHIPMENT_KIND))
+                {
+                    try
+                    {
+                        exportData.setShipmentKind(ExportData.ShipmentKind.valueOf(compoundNBT.getString(TAG_SHIPMENT_KIND)));
+                    }
+                    catch (IllegalArgumentException ignored)
+                    {
+                        exportData.setShipmentKind(defaultKind);
+                    }
+                }
+                else
+                {
+                    exportData.setShipmentKind(defaultKind);
+                }
+                exportData.setSourceOfferId(compoundNBT.hasUUID(TAG_SOURCE_OFFER_ID)
+                    ? compoundNBT.getUUID(TAG_SOURCE_OFFER_ID) : null);
+                exportData.setSourceOfferRevision(compoundNBT.getInt(TAG_SOURCE_OFFER_REVISION));
+                exportData.setSourceCargoReserved(compoundNBT.getBoolean(TAG_SOURCE_CARGO_RESERVED));
+                exportData.setSourceCargoCommitted(compoundNBT.getBoolean(TAG_SOURCE_CARGO_COMMITTED));
+                exportData.setSellerPaymentNotified(compoundNBT.getBoolean(TAG_SELLER_PAYMENT_NOTIFIED));
                 if (reverse)
                 {
                     ExportData.ReturnShipmentState state = shipDistance >= 0
@@ -257,6 +305,21 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             compoundNBT.putInt(TAG_SHIPMENT_COUNTDOWN, exportData.getShipmentCountdown());
             compoundNBT.putBoolean(TAG_REVERSE, exportData.isReverse());
             compoundNBT.putUUID(TAG_SHIPMENT_ID, exportData.getShipmentId());
+            compoundNBT.putUUID(TAG_TRANSACTION_ID, exportData.getTransactionId());
+            compoundNBT.putBoolean(TAG_PAYMENT_RESERVED, exportData.isPaymentReserved());
+            compoundNBT.putBoolean(TAG_SHIPMENT_ACCEPTED, exportData.isShipmentAccepted());
+            compoundNBT.putBoolean(TAG_PAYMENT_SETTLED, exportData.isPaymentSettled());
+            compoundNBT.putBoolean(TAG_CANCELLATION_PENDING, exportData.isCancellationPending());
+            compoundNBT.putBoolean(TAG_LEGACY_PAYMENT_DEBITED, exportData.isLegacyPaymentDebited());
+            compoundNBT.putString(TAG_SHIPMENT_KIND, exportData.getShipmentKind().name());
+            if (exportData.getSourceOfferId() != null)
+            {
+                compoundNBT.putUUID(TAG_SOURCE_OFFER_ID, exportData.getSourceOfferId());
+            }
+            compoundNBT.putInt(TAG_SOURCE_OFFER_REVISION, exportData.getSourceOfferRevision());
+            compoundNBT.putBoolean(TAG_SOURCE_CARGO_RESERVED, exportData.isSourceCargoReserved());
+            compoundNBT.putBoolean(TAG_SOURCE_CARGO_COMMITTED, exportData.isSourceCargoCommitted());
+            compoundNBT.putBoolean(TAG_SELLER_PAYMENT_NOTIFIED, exportData.isSellerPaymentNotified());
 
             if (exportData.getSourceStationData() != null)
             {
@@ -294,9 +357,13 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
     @Override
     public void serializeToView(@NotNull final RegistryFriendlyByteBuf buf)
     {
-        buf.writeInt(exportList.size());
+        buf.writeInt(exportCount());
         for (ExportData exportData : exportList)
         {
+            if (exportData.isCancellationPending() || exportData.isExternalSourcePurchase())
+            {
+                continue;
+            }
             buf.writeNbt(exportData.getDestinationStationData().toNBT());
             Utils.serializeCodecMess(buf, exportData.getTradeItem().getItemStack());
             buf.writeInt(exportData.getCost());
@@ -337,6 +404,51 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
         markDirty();
 
         return addedExport;
+    }
+
+    /**
+     * Adds or resolves a persisted shipment whose seller is an external endpoint.
+     *
+     * @param transactionId stable transaction identifier
+     * @param sourceEndpoint registered external source identity
+     * @param offer source offer snapshot used to establish exact terms
+     * @param item exact batch cargo
+     * @return the existing or newly persisted shipment
+     */
+    @SuppressWarnings("null")
+    public ExportData addExternalSourceShipment(@Nonnull UUID transactionId, @Nonnull StationData sourceEndpoint,
+        @Nonnull TradeEndpointExportOffer offer, @Nonnull ItemStorage item)
+    {
+        for (ExportData exportData : exportList)
+        {
+            if (exportData.getTransactionId().equals(transactionId))
+            {
+                return exportData;
+            }
+        }
+        ExportData shipment = ExportData.externalSourcePurchase(transactionId, sourceEndpoint,
+            new StationData((ITradeCapable) building), offer.offerId(), offer.revision(), item, offer.price());
+        exportList.add(shipment);
+        markDirty();
+        return shipment;
+    }
+
+    /**
+     * Finds a shipment by its stable transaction identifier.
+     *
+     * @param transactionId transaction identifier
+     * @return matching shipment, or null
+     */
+    public ExportData findTransaction(UUID transactionId)
+    {
+        for (ExportData exportData : exportList)
+        {
+            if (exportData.getTransactionId().equals(transactionId))
+            {
+                return exportData;
+            }
+        }
+        return null;
     }
 
     /**
@@ -433,6 +545,58 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             return false;
         }
 
+        if (exportData.isExternalSourcePurchase())
+        {
+            if (exportData.isSourceCargoCommitted() || exportData.isShipmentAccepted()
+                || exportData.isPaymentSettled())
+            {
+                if (!exportData.isSellerPaymentNotified() || !exportList.remove(exportData))
+                {
+                    return false;
+                }
+                exportData.discardCart();
+                markDirty();
+                return true;
+            }
+            StationData sourceData = exportData.getSourceStationData();
+            ITradeEndpoint source = sourceData == null ? null : sourceData.getEndpoint();
+            if (source == null)
+            {
+                exportData.setCancellationPending(true);
+                markDirty();
+                return true;
+            }
+            cancelExternalSourceShipment(exportData, source);
+            return !exportList.contains(exportData);
+        }
+
+        if (exportData.isShipmentAccepted() && !exportData.isPaymentSettled())
+        {
+            return false;
+        }
+
+        if (exportData.isPaymentReserved())
+        {
+            ITradeEndpoint endpoint = exportData.getDestinationStationData().getEndpoint();
+            if (endpoint == null)
+            {
+                if (exportData.getDestinationStationData().isAdapterEndpoint())
+                {
+                    preparePendingCancellation(exportData);
+                    return true;
+                }
+                recoverUndeliveredCargo(exportData);
+                exportData.setPaymentReserved(false);
+            }
+            else
+            {
+                endpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
+                exportData.setPaymentReserved(false);
+            }
+        }
+
+        recoverUndeliveredCargo(exportData);
+
         if (exportData.isReverse()
             && exportData.getReturnShipmentState() != ExportData.ReturnShipmentState.DELIVERED
             && exportList.contains(exportData))
@@ -455,6 +619,103 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
         markDirty();
         
         return removed;
+    }
+
+    /**
+     * Tests whether every export targeting an endpoint can be removed without abandoning accepted cargo.
+     *
+     * @param endpoint destination identity
+     * @return {@code true} when withdrawal is currently safe
+     */
+    public boolean canRemoveEndpoint(StationData endpoint)
+    {
+        for (ExportData exportData : exportList)
+        {
+            boolean targetsEndpoint = exportData.getDestinationStationData().equals(endpoint);
+            boolean originatesAtEndpoint = exportData.isExternalSourcePurchase()
+                && endpoint.equals(exportData.getSourceStationData());
+            if (targetsEndpoint && exportData.isShipmentAccepted() && !exportData.isPaymentSettled())
+            {
+                return false;
+            }
+            if (originatesAtEndpoint && (exportData.isSourceCargoCommitted()
+                || exportData.isShipmentAccepted() || exportData.isPaymentSettled())
+                && !exportData.isSellerPaymentNotified())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Removes every export targeting a permanently withdrawn endpoint using the normal cancellation path.
+     *
+     * @param endpoint destination identity
+     * @return {@code true} when all matching exports were removed
+     */
+    public boolean removeEndpoint(StationData endpoint)
+    {
+        if (!canRemoveEndpoint(endpoint))
+        {
+            return false;
+        }
+        Set<ExportData> matching = ConcurrentHashMap.newKeySet();
+        for (ExportData exportData : exportList)
+        {
+            if (exportData.getDestinationStationData().equals(endpoint)
+                || (exportData.isExternalSourcePurchase() && endpoint.equals(exportData.getSourceStationData())))
+            {
+                matching.add(exportData);
+            }
+        }
+        boolean removed = true;
+        for (ExportData exportData : matching)
+        {
+            removed = removeExport(exportData) && removed;
+        }
+        return removed;
+    }
+
+    /**
+     * Converts an offline adapter export into a hidden cancellation tombstone.
+     *
+     * @param exportData export awaiting adapter payment release
+     */
+    private void preparePendingCancellation(ExportData exportData)
+    {
+        recoverUndeliveredCargo(exportData);
+        exportData.setCancellationPending(true);
+        exportData.setShipDistance(-1);
+        exportData.discardCart();
+        markDirty();
+    }
+
+    /**
+     * Converts an unresolved reserved export into a hidden cancellation tombstone.
+     *
+     * @param exportData export awaiting endpoint recovery and payment release
+     */
+    public void deferCancellation(ExportData exportData)
+    {
+        if (exportData != null && exportList.contains(exportData))
+        {
+            preparePendingCancellation(exportData);
+        }
+    }
+
+    /**
+     * Returns cargo that left the seller but was never accepted by its destination.
+     *
+     * @param exportData export being cancelled
+     */
+    private void recoverUndeliveredCargo(ExportData exportData)
+    {
+        if (!exportData.isReverse() && exportData.getShipDistance() >= 0 && !exportData.isShipmentAccepted())
+        {
+            MCTPInventoryUtils.insertOrDropByQuantity(building, exportData.getTradeItem());
+            exportData.setShipDistance(-1);
+        }
     }
 
 
@@ -502,7 +763,15 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
      */
     public int exportCount() 
     {
-        return exportList.size();
+        int count = 0;
+        for (ExportData exportData : exportList)
+        {
+            if (!exportData.isCancellationPending() && !exportData.isExternalSourcePurchase())
+            {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -512,7 +781,15 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
      */
     public Set<ExportData> getExports() 
     {
-        return exportList;
+        Set<ExportData> activeExports = ConcurrentHashMap.newKeySet();
+        for (ExportData exportData : exportList)
+        {
+            if (!exportData.isCancellationPending() && !exportData.isExternalSourcePurchase())
+            {
+                activeExports.add(exportData);
+            }
+        }
+        return activeExports;
     }
 
     /**
@@ -522,27 +799,12 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
      */
     public void clearExports() 
     {
-        for (ExportData exportData : exportList) 
+        Set<ExportData> exportsToRemove = ConcurrentHashMap.newKeySet();
+        exportsToRemove.addAll(exportList);
+        for (ExportData exportData : exportsToRemove)
         {
-            if (exportData.isReverse())
-            {
-                MCTPInventoryUtils.insertOrDropByQuantity(building, exportData.getTradeItem());
-                exportData.setReturnShipmentState(ExportData.ReturnShipmentState.DELIVERED);
-            }
-            else if (exportData.getShipDistance() >= 0)
-            {
-                // Refund trade-in-progress items to the building.
-                MCTPInventoryUtils.insertOrDropByQuantity(building, exportData.getTradeItem());
-            }
-
-            // Discard the cart.
-            GhostCartEntity cart = exportData.getCart();
-            if (cart != null) 
-            {
-                cart.discard();
-            }
+            removeExport(exportData);
         }
-        exportList.clear();
         markDirty();
     }
 
@@ -557,8 +819,20 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
     { 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} - examining {} exports.", colony.getID(), exportList.size()));
 
+        matchExternalSourceOffers(colony.getDay());
+
         for (ExportData exportData : exportList) 
         {
+            if (exportData.isCancellationPending())
+            {
+                completePendingCancellation(exportData);
+                continue;
+            }
+            if (exportData.isExternalSourcePurchase())
+            {
+                processExternalSourceShipment(exportData);
+                continue;
+            }
             if (exportData.isReverse() && exportData.getReturnShipmentState() == ExportData.ReturnShipmentState.READY)
             {
                 dispatchReturnShipment(exportData);
@@ -598,6 +872,225 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                 TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} - Export of {} {} for {} not shipping.", colony.getID(), exportData.getQuantity(), exportData.getTradeItem().getItemStack().getHoverName(), exportData.getCost()));
             }
         }
+    }
+
+    @SuppressWarnings("null")
+    private void matchExternalSourceOffers(int currentDay)
+    {
+        BuildingStation station = (BuildingStation) building;
+        BuildingStationImportModule imports = station.getModule(MCTPBuildingModules.IMPORTS);
+        if (imports == null)
+        {
+            return;
+        }
+        for (StationData sourceData : station.getStations().values())
+        {
+            if (!sourceData.isAdapterEndpoint() || !station.shouldAttemptConnection(sourceData))
+            {
+                continue;
+            }
+
+            ITradeEndpoint endpoint = sourceData.getEndpoint();
+            if (endpoint == null || !endpoint.isOpenForTrade())
+            {
+                continue;
+            }
+            
+            for (TradeEndpointExportOffer offer : endpoint.getExportOffers())
+            {
+                if (hasActiveExternalSourceShipment(sourceData, offer.offerId(), currentDay))
+                {
+                    continue;
+                }
+                int batchSize = offer.batchSize();
+                if (batchSize <= 0)
+                {
+                    continue;
+                }
+                ItemStorage batch = new ItemStorage(offer.item().getItemStack().copy(), batchSize);
+                if (imports.hasTrade(batch.getItemStack().copy(), offer.price(), batchSize))
+                {
+                    addExternalSourceShipment(automaticTransactionId(station, sourceData, offer.offerId(), currentDay),
+                        sourceData, offer, batch);
+                }
+            }
+        }
+    }
+
+    private static UUID automaticTransactionId(BuildingStation station, StationData source, UUID offerId, int currentDay)
+    {
+        String key = station.getColony().getDimension().location() + ":" + station.getColony().getID() + ":"
+            + station.getPosition().asLong() + ":" + source.getDimension().location() + ":" + source.getColonyId() + ":"
+            + source.getBuildingPosition().asLong() + ":" + offerId + ":" + currentDay;
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private boolean hasActiveExternalSourceShipment(StationData source, UUID offerId, int currentDay)
+    {
+        for (ExportData exportData : exportList)
+        {
+            if (exportData.isExternalSourcePurchase() && source.equals(exportData.getSourceStationData())
+                && offerId.equals(exportData.getSourceOfferId())
+                && (!exportData.isPaymentSettled() || exportData.getLastShipDay() == currentDay))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void processExternalSourceShipment(ExportData shipment)
+    {
+        if (shipment.isPaymentSettled() || shipment.getShipDistance() >= 0)
+        {
+            return;
+        }
+        StationData sourceData = shipment.getSourceStationData();
+        UUID offerId = shipment.getSourceOfferId();
+        if (sourceData == null || offerId == null)
+        {
+            exportList.remove(shipment);
+            markDirty();
+            return;
+        }
+        ITradeEndpoint source = sourceData.getEndpoint();
+        BuildingStation station = (BuildingStation) building;
+        TrackConnectionResult connection = station.getTrackConnectionResult(sourceData);
+        if (source == null || !source.isOpenForTrade() || connection == null || !connection.isConnected())
+        {
+            return;
+        }
+
+        if (!shipment.isSourceCargoReserved())
+        {
+            TradeEndpointSourceResult validation = source.validateExportOffer(offerId,
+                shipment.getSourceOfferRevision(), shipment.getTradeItem(), shipment.getCost());
+            if (!validation.isSuccessful())
+            {
+                if (!validation.isRetryable())
+                {
+                    exportList.remove(shipment);
+                    markDirty();
+                }
+                return;
+            }
+            TradeEndpointSourceResult result = source.reserveExportCargo(shipment.getTransactionId(), offerId,
+                shipment.getSourceOfferRevision(), shipment.getTradeItem(), shipment.getCost());
+            if (!result.isSuccessful())
+            {
+                if (!result.isRetryable())
+                {
+                    exportList.remove(shipment);
+                    markDirty();
+                }
+                return;
+            }
+            shipment.setSourceCargoReserved(true);
+            markDirty();
+        }
+
+        if (!shipment.isPaymentReserved())
+        {
+            if (!station.reservePayment(shipment.getTransactionId(), shipment.getCost()))
+            {
+                if (!shipment.isInsufficientFunds())
+                {
+                    station.addPaymentRequest(shipment.getCost());
+                }
+                shipment.setInsufficientFunds(true);
+                markDirty();
+                return;
+            }
+            shipment.setInsufficientFunds(false);
+            shipment.setPaymentReserved(true);
+            markDirty();
+        }
+
+        if (!shipment.isSourceCargoCommitted())
+        {
+            TradeEndpointSourceResult result = source.commitExportCargo(shipment.getTransactionId(), offerId,
+                shipment.getSourceOfferRevision(), shipment.getTradeItem(), shipment.getCost());
+            if (!result.isSuccessful())
+            {
+                if (!result.isRetryable())
+                {
+                    cancelExternalSourceShipment(shipment, source);
+                }
+                return;
+            }
+            shipment.setSourceCargoCommitted(true);
+            markDirty();
+        }
+
+        shipment.setTrackDistance(connection.getRouteDistance());
+        shipment.setShipDistance(0);
+        shipment.setLastShipDay(station.getColony().getDay());
+        shipment.spawnCartForTrade(connection.getRoute());
+        markDirty();
+    }
+
+    private void cancelExternalSourceShipment(ExportData shipment, ITradeEndpoint source)
+    {
+        if (shipment.isSourceCargoReserved() && !shipment.isSourceCargoCommitted())
+        {
+            TradeEndpointSourceResult release = source.releaseExportCargo(shipment.getTransactionId(),
+                shipment.getSourceOfferId(), shipment.getSourceOfferRevision(), shipment.getTradeItem(), shipment.getCost());
+            if (!release.isSuccessful())
+            {
+                shipment.setCancellationPending(true);
+                markDirty();
+                return;
+            }
+            shipment.setSourceCargoReserved(false);
+        }
+        if (shipment.isPaymentReserved())
+        {
+            ((BuildingStation) building).releasePayment(shipment.getTransactionId(), shipment.getCost());
+            shipment.setPaymentReserved(false);
+        }
+        exportList.remove(shipment);
+        markDirty();
+    }
+
+    /**
+     * Releases an offline adapter reservation after the endpoint registers again.
+     *
+     * @param exportData hidden cancellation tombstone
+     */
+    private void completePendingCancellation(ExportData exportData)
+    {
+        if (exportData.isExternalSourcePurchase())
+        {
+            StationData sourceData = exportData.getSourceStationData();
+            ITradeEndpoint source = sourceData == null ? null : sourceData.getEndpoint();
+            if (source == null)
+            {
+                return;
+            }
+            cancelExternalSourceShipment(exportData, source);
+            return;
+        }
+        ITradeEndpoint endpoint = exportData.getDestinationStationData().getEndpoint();
+        if (endpoint == null)
+        {
+            return;
+        }
+        if (exportData.isLegacyPaymentDebited() && endpoint instanceof ITradeCapable nativeEndpoint
+            && nativeEndpoint.getTradeTransactionLedger() != null)
+        {
+            nativeEndpoint.getTradeTransactionLedger().adoptLegacyReservation(nativeEndpoint,
+                exportData.getTransactionId(), exportData.getCost());
+            exportData.setPaymentReserved(true);
+            exportData.setLegacyPaymentDebited(false);
+        }
+        if (exportData.isPaymentReserved())
+        {
+            endpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
+            exportData.setPaymentReserved(false);
+        }
+        exportData.setCancellationPending(false);
+        exportList.remove(exportData);
+        markDirty();
     }
 
     /**

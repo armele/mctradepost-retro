@@ -11,6 +11,7 @@ import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.BuildingStatio
 import com.deathfrog.mctradepost.api.colony.buildings.views.StationView;
 import com.deathfrog.mctradepost.api.util.GuiUtil;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData.TradeDefinition;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.TradeMessage.TradeType;
@@ -247,11 +248,7 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
 
                 final Text location = wrapperBox.findPaneOfTypeByID("location", Text.class);
 
-                String locValue = IColonyManager.getInstance()
-                    .getColonyView(destinationStation.getColonyId(), destinationStation.getDimension())
-                    .getName() + "";
-
-                location.setText(Component.literal(locValue));
+                location.setText(((StationView) buildingView).getEndpointDisplayName(destinationStation));
 
                 /*
                 final Text quantity = wrapperBox.findPaneOfTypeByID("quantity", Text.class);
@@ -343,14 +340,23 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                     {
                         continue;
                     }
-                    IBuildingView remoteStationView = IColonyManager.getInstance().getBuildingView(station.getDimension(), station.getBuildingPosition());
-                    if (remoteStationView != null && remoteStationView.hasModuleView(MCTPBuildingModules.IMPORTS))
+                    if (station.isAdapterEndpoint())
                     {
-                        List<TradeDefinition> imports = remoteStationView.getModuleView(MCTPBuildingModules.IMPORTS).getImports();
-
-                        for (TradeDefinition importEntry : imports)
+                        for (TradeEndpointImportOffer offer : stationView.getEndpointOffers(station))
                         {
-                            potentialExportMap.add(new ExportGui(station, false, importEntry.tradeItem(), importEntry.price(), importEntry.quantity()));
+                            potentialExportMap.add(new ExportGui(station, false, offer.item(), offer.price(), offer.quantity()));
+                        }
+                    }
+                    else
+                    {
+                        IBuildingView remoteStationView = IColonyManager.getInstance().getBuildingView(station.getDimension(), station.getBuildingPosition());
+                        if (remoteStationView != null && remoteStationView.hasModuleView(MCTPBuildingModules.IMPORTS))
+                        {
+                            List<TradeDefinition> imports = remoteStationView.getModuleView(MCTPBuildingModules.IMPORTS).getImports();
+                            for (TradeDefinition importEntry : imports)
+                            {
+                                potentialExportMap.add(new ExportGui(station, false, importEntry.tradeItem(), importEntry.price(), importEntry.quantity()));
+                            }
                         }
                     }
                 }

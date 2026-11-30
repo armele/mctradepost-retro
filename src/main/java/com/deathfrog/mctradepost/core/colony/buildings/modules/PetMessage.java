@@ -8,6 +8,7 @@ import com.deathfrog.mctradepost.api.util.PetAnimalManagerUtil;
 import com.deathfrog.mctradepost.api.util.PetRegistryUtil;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingPetshop;
+import com.deathfrog.mctradepost.core.entity.pets.PetRecallManager;
 import com.ldtteam.common.network.PlayMessageType;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -116,7 +117,7 @@ public class PetMessage extends AbstractBuildingServerMessage<IBuilding>
     {
         ServerLevel level = (ServerLevel) colony.getWorld();
 
-        if (level == null || level.isClientSide)
+        if (level == null || level.isClientSide || player == null)
         {
             return;
         }
@@ -246,7 +247,7 @@ public class PetMessage extends AbstractBuildingServerMessage<IBuilding>
                 } 
                 else
                 {
-                    purgeMissingPet(player, petshop, localUuid);
+                    PetRecallManager.start(player, colony, petshop, localUuid, level);
                 }
                 break;
 
