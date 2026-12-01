@@ -814,7 +814,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             Component displayName = endpoint == null ? null : endpoint.getTradeEndpointDisplayName();
             if (displayName == null)
             {
-                displayName = Component.literal("Trade endpoint " + station.getValue().getColonyId() + " at "
+                displayName = Component.literal("Trade endpoint at " + station.getValue().getDimension().location() + " "
                     + station.getValue().getBuildingPosition().toShortString());
             }
             ComponentSerialization.STREAM_CODEC.encode(buf, displayName);
@@ -1304,7 +1304,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             () -> LOGGER.info("Shipment completed of {} for {} at {}",
                 exportData.getTradeItem().getItem(),
                 exportData.getCost(),
-                remoteEndpoint.getTradeEndpointPosition()));
+                remoteEndpoint.getTradeEndpointIdentity().pos()));
 
         @Nonnull ItemStack finalPayment = NullnessBridge.assumeNonnull(ItemStack.EMPTY);
 

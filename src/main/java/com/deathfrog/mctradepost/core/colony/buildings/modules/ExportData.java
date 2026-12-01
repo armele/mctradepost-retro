@@ -867,12 +867,9 @@ public class ExportData
             return;
         }
 
-        ITradeCapable localSourceStation = sourceStation;
-
         TrackRoute.Segment segment = leg.segment();
-        
-        MinecraftServer server = localSourceStation == null || localSourceStation.getColony() == null || localSourceStation.getColony().getWorld() == null
-            ? null : localSourceStation.getColony().getWorld().getServer();
+
+        MinecraftServer server = getVisualizationServer();
 
         if (server == null) return;
 
@@ -970,10 +967,7 @@ public class ExportData
     {
         if (pendingVisualLegs.isEmpty()) return false;
 
-        ITradeCapable localSourceStation = sourceStation;
-
-        MinecraftServer server = localSourceStation == null || localSourceStation.getColony() == null || localSourceStation.getColony().getWorld() == null
-            ? null : localSourceStation.getColony().getWorld().getServer();
+        MinecraftServer server = getVisualizationServer();
             
         if (server == null) return false;
         if (server.overworld().getGameTime() >= nextVisualTransitionTick) startNextVisualLeg();
@@ -1026,12 +1020,7 @@ public class ExportData
                 return;
             }
 
-            if (sourceStation == null)
-            {
-                return;
-            }
-
-            MinecraftServer stationServer = sourceStation.getColony().getWorld().getServer();
+            MinecraftServer stationServer = getVisualizationServer();
             if (stationServer == null)
             {
                 return;
@@ -1057,6 +1046,26 @@ public class ExportData
             }
             return;
         }
+    }
+
+    /**
+     * Resolves the server used to animate this shipment's route.
+     * Native exports prefer their source station, while shipments from external endpoints fall back to the native destination.
+     *
+     * @return visualization server, or {@code null} when neither native station is currently available
+     */
+    private @Nullable MinecraftServer getVisualizationServer()
+    {
+        ITradeCapable nativeStation = getSourceStation();
+        if (nativeStation == null && isExternalSourcePurchase())
+        {
+            nativeStation = destinationStationData.getStation();
+        }
+        if (nativeStation == null || nativeStation.getColony() == null || nativeStation.getColony().getWorld() == null)
+        {
+            return null;
+        }
+        return nativeStation.getColony().getWorld().getServer();
     }
 
     /**

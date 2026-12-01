@@ -388,6 +388,8 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                         }
                     }
                 }
+
+                potentialExportMap.sort((first, second) -> Boolean.compare(second.isSelected(), first.isSelected()));
             }
 
         });

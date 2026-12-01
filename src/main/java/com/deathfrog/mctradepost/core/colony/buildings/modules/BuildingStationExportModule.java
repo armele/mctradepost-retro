@@ -828,10 +828,13 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                 completePendingCancellation(exportData);
                 continue;
             }
-            if (exportData.isExternalSourcePurchase())
+            if (exportData.isExternalSourcePurchase() && exportData.getShipDistance() < 0)
             {
                 processExternalSourceShipment(exportData);
-                continue;
+                if (exportData.getShipDistance() < 0)
+                {
+                    continue;
+                }
             }
             if (exportData.isReverse() && exportData.getReturnShipmentState() == ExportData.ReturnShipmentState.READY)
             {

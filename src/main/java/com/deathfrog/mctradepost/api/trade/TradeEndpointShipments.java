@@ -11,6 +11,7 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.minecolonies.api.crafting.ItemStorage;
 
+import net.minecraft.core.GlobalPos;
 import net.minecraft.world.item.ItemStack;
 
 /** Supported server-thread entry point for external-source shipments. */
@@ -39,17 +40,24 @@ public final class TradeEndpointShipments
         Objects.requireNonNull(offer, "offer");
         Objects.requireNonNull(transactionId, "transactionId");
 
-        StationData sourceIdentity = source.getTradeEndpointIdentity();
+        GlobalPos sourceIdentity = source.getTradeEndpointIdentity();
         if (sourceIdentity == null || TradeEndpointRegistry.resolve(sourceIdentity) != source)
         {
             return rejected(transactionId, "The caller does not own the registered source identity.");
         }
+
+        StationData sourceData = StationData.forRegisteredEndpoint(sourceIdentity);
+        if (sourceData == null)
+        {
+            return rejected(transactionId, "Null source data for source identity.");
+        }
+
         ITradeCapable resolvedDestination = destinationStation.getStation();
         if (!(resolvedDestination instanceof BuildingStation station))
         {
             return rejected(transactionId, "The destination is not a native Trade Station.");
         }
-        if (!station.hasStationAt(sourceIdentity) || !station.shouldAttemptConnection(sourceIdentity))
+        if (!station.hasStationAt(sourceData) || !station.shouldAttemptConnection(sourceData))
         {
             return rejected(transactionId, "The source endpoint is not attached to the destination station.");
         }
@@ -75,7 +83,7 @@ public final class TradeEndpointShipments
         {
             @SuppressWarnings("null")
             boolean identical = existing.isExternalSourcePurchase()
-                && sourceIdentity.equals(existing.getSourceStationData())
+                && sourceData.equals(existing.getSourceStationData())
                 && offer.offerId().equals(existing.getSourceOfferId())
                 && offer.revision() == existing.getSourceOfferRevision()
                 && offer.price() == existing.getCost()
@@ -88,7 +96,7 @@ public final class TradeEndpointShipments
                 transactionId, identical ? null : "The transaction UUID is already bound to different terms.");
         }
 
-        exports.addExternalSourceShipment(transactionId, sourceIdentity, offer, batch);
+        exports.addExternalSourceShipment(transactionId, sourceData, offer, batch);
         station.markTradesDirty();
         return new TradeEndpointShipmentResult(TradeEndpointShipmentResult.Status.ACCEPTED, transactionId, null);
     }

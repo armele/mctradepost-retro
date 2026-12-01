@@ -16,13 +16,16 @@ not expose native building modules.
 
 ## Identity and lifecycle
 
-Native colony IDs remain non-negative. `-1` remains empty/unknown. Adapter owners allocate and durably persist IDs at or below `-2`;
-the tuple of dimension, negative ID, and block position is the complete identity and must remain stable. IDs only need to be unique
-within that identity space, but adapters should use one durable allocation authority to avoid collisions.
+Every endpoint is uniquely identified by its vanilla `GlobalPos`: its dimension and block position. Endpoint movement is not supported;
+an endpoint at a new position is a different endpoint and must be registered separately. Persisted `StationData` records store an
+explicit `NATIVE_COLONY` or `REGISTERED` kind so an unloaded endpoint can be resolved through the correct system without overloading a
+colony ID.
 
 Register the live adapter with `TradeEndpointRegistry.register` when its owning server block entity loads, and unregister the same
 instance before it unloads. Both calls must occur on the server thread. Registration never loads a chunk or owns durable adapter data.
-Duplicate identities are rejected. A missing registration resolves to `null`; an in-transit export remains persisted and retries after
+Registration returns a `TradeEndpointRegistrationResult`. A repeated call by the owning instance returns `ALREADY_REGISTERED`; a
+different registered owner at the position returns `REGISTERED_ENDPOINT_CONFLICT`; and a native trade building at the position returns
+`NATIVE_ENDPOINT_CONFLICT`. A missing registration resolves to `null`; an in-transit export remains persisted and retries after
 the same identity registers again. Registrations are cleared on server shutdown.
 
 Registration also makes the loaded endpoint a route-discovery candidate. Every native Trade Station evaluates candidates independently
@@ -51,8 +54,8 @@ not expose native linkage or airship modules.
 
 ## Minimal implementation outline
 
-An adapter stores a `StationData(dimension, allocatedId, position)`, its rail position, offers, reservations, accepted transaction IDs,
-and settlement state in its own durable block-entity data. Its `acceptShipment` inserts cargo only when the UUID is new; `reservePayment`
+An adapter exposes a stable `GlobalPos` from `getTradeEndpointIdentity()` and stores its rail position, offers, reservations, accepted
+transaction IDs, and settlement state in its own durable block-entity data. Its `acceptShipment` inserts cargo only when the UUID is new; `reservePayment`
 debits or escrows backing currency only when the UUID is new; `commitPayment` finalizes that escrow; and `releasePayment` refunds it.
 Connection-result methods may keep a small adapter-owned cache, although the sending native station remains the authoritative route
 cache used by dispatch.
@@ -62,7 +65,12 @@ The owning block entity should follow this lifecycle:
 ```java
 public void onLoad()
 {
-    TradeEndpointRegistry.register(adapter);
+    TradeEndpointRegistrationResult result = TradeEndpointRegistry.register(adapter);
+    if (result != TradeEndpointRegistrationResult.REGISTERED
+        && result != TradeEndpointRegistrationResult.ALREADY_REGISTERED)
+    {
+        // Report the position conflict and keep the adapter inactive.
+    }
 }
 
 public void setRemoved()
@@ -96,7 +104,8 @@ before dispatch, so removing an offer prevents a new shipment without invalidati
 The server includes adapter offer snapshots and `getTradeEndpointDisplayName()` results in the owning native station's normal building
 view synchronization. The client combines those snapshots with native import-module views and creates the same `ExportData` through
 the existing export message. It never accesses the live registry. This adds endpoint-name and offer fields to `StationView`'s network
-payload and therefore requires matching updated server and client versions; `StationData` and `ExportData` NBT formats are unchanged.
+payload and therefore requires matching updated server and client versions. `StationData` now writes an explicit endpoint kind; native
+records from older worlds that omit it are read as `NATIVE_COLONY`.
 
 Call `markTradesDirty()` when an offer is created, its price or quantity changes, it closes, or shipment reservation, acceptance, or
 settlement changes its availability. The default adapter implementation refreshes only attached native stations and marks their normal

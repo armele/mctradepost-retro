@@ -7,9 +7,8 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.minecolonies.api.crafting.ItemStorage;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceKey;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.level.Level;
 
 /**
  * A live destination that participates in the Trade Post station shipment pipeline.
@@ -26,9 +25,9 @@ public interface ITradeEndpoint
      */
     default Component getTradeEndpointDisplayName()
     {
-        StationData identity = getTradeEndpointIdentity();
-        return Component.literal("Trade endpoint " + identity.getColonyId() + " at "
-            + identity.getBuildingPosition().toShortString());
+        GlobalPos identity = getTradeEndpointIdentity();
+        return Component.literal("Trade endpoint at " + identity.dimension().location() + " "
+            + identity.pos().toShortString());
     }
 
     /**
@@ -154,23 +153,9 @@ public interface ITradeEndpoint
     /**
      * Returns the stable persisted identity of this endpoint.
      *
-     * @return endpoint identity; adapter endpoints must use a colony ID at or below {@code -2}
+     * @return immutable dimension-qualified endpoint position
      */
-    StationData getTradeEndpointIdentity();
-
-    /**
-     * Returns the dimension containing the endpoint.
-     *
-     * @return endpoint dimension
-     */
-    ResourceKey<Level> getTradeEndpointDimension();
-
-    /**
-     * Returns the endpoint's logical position.
-     *
-     * @return endpoint position
-     */
-    BlockPos getTradeEndpointPosition();
+    GlobalPos getTradeEndpointIdentity();
 
     /**
      * Returns the physical route-search starting position.

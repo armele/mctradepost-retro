@@ -18,7 +18,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModul
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.colony.buildings.IBuilding;
 
-import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
 
 public interface ITradeCapable extends IBuilding, ITradeEndpoint
@@ -62,24 +62,11 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
     }
 
     /** {@inheritDoc} */
+    @SuppressWarnings("null")
     @Override
-    default StationData getTradeEndpointIdentity()
+    default GlobalPos getTradeEndpointIdentity()
     {
-        return new StationData(this);
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    default net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> getTradeEndpointDimension()
-    {
-        return getColony().getDimension();
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    default BlockPos getTradeEndpointPosition()
-    {
-        return getPosition();
+        return GlobalPos.of(getColony().getDimension(), getPosition());
     }
 
     /** {@inheritDoc} */

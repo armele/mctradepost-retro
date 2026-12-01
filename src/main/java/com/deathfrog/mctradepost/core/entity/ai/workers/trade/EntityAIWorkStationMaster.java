@@ -39,6 +39,7 @@ import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
@@ -825,9 +826,12 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Last checked {} {} ticks ago - not checking yet.",  building.getColony().getID(), tcBuildingPos, lastCheckAge));
         }
 
-        List<StationData> adapterCandidates = TradeEndpointRegistry.getDiscoverableEndpoints();
-        for (StationData candidate : adapterCandidates)
+        List<GlobalPos> adapterCandidates = TradeEndpointRegistry.getDiscoverableEndpoints();
+        for (GlobalPos identity : adapterCandidates)
         {
+            if (identity == null) continue;
+
+            StationData candidate = StationData.forRegisteredEndpoint(identity);
             if (!candidate.getDimension().equals(building.getColony().getDimension()))
             {
                 continue;

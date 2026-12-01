@@ -3,7 +3,6 @@ package com.deathfrog.mctradepost.api.trade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.UUID;
@@ -12,10 +11,10 @@ import javax.annotation.Nonnull;
 
 import org.junit.jupiter.api.Test;
 
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.minecolonies.api.crafting.ItemStorage;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
@@ -27,9 +26,9 @@ class TradeEndpointRegistryStateTest
     void registersResolvesSnapshotsAndUnregistersAdapter()
     {
         TradeEndpointRegistryState state = new TradeEndpointRegistryState();
-        TestEndpoint endpoint = new TestEndpoint(identity(-2, new BlockPos(4, 64, 4)));
+        TestEndpoint endpoint = new TestEndpoint(identity(new BlockPos(4, 64, 4)));
 
-        state.register(endpoint);
+        assertEquals(TradeEndpointRegistrationResult.REGISTERED, state.register(endpoint));
 
         assertSame(endpoint, state.resolve(endpoint.getTradeEndpointIdentity()));
         assertEquals(1, state.identities().size());
@@ -38,21 +37,22 @@ class TradeEndpointRegistryStateTest
     }
 
     @Test
-    void rejectsDuplicateAndNativeIdentities()
+    void distinguishesRepeatedAndConflictingRegistrations()
     {
         TradeEndpointRegistryState state = new TradeEndpointRegistryState();
-        StationData adapterIdentity = identity(-2, new BlockPos(5, 64, 5));
-        state.register(new TestEndpoint(adapterIdentity));
+        GlobalPos adapterIdentity = identity(new BlockPos(5, 64, 5));
+        TestEndpoint endpoint = new TestEndpoint(adapterIdentity);
 
-        assertThrows(IllegalStateException.class, () -> state.register(new TestEndpoint(adapterIdentity)));
-        assertThrows(IllegalArgumentException.class,
-            () -> state.register(new TestEndpoint(identity(3, new BlockPos(6, 64, 6)))));
+        assertEquals(TradeEndpointRegistrationResult.REGISTERED, state.register(endpoint));
+        assertEquals(TradeEndpointRegistrationResult.ALREADY_REGISTERED, state.register(endpoint));
+        assertEquals(TradeEndpointRegistrationResult.REGISTERED_ENDPOINT_CONFLICT,
+            state.register(new TestEndpoint(adapterIdentity)));
     }
 
     @Test
     void destinationOnlyEndpointHasSafeSourceDefaults()
     {
-        TestEndpoint endpoint = new TestEndpoint(identity(-2, new BlockPos(7, 64, 7)));
+        TestEndpoint endpoint = new TestEndpoint(identity(new BlockPos(7, 64, 7)));
         UUID transactionId = UUID.randomUUID();
         UUID offerId = UUID.randomUUID();
 
@@ -76,46 +76,34 @@ class TradeEndpointRegistryStateTest
         assertEquals(0, TradeEndpointExportOffer.calculateBatchSize(64, 0));
     }
 
-    private static StationData identity(int endpointId, @Nonnull BlockPos position)
+    private static GlobalPos identity(@Nonnull BlockPos position)
     {
         @SuppressWarnings("null")
         @Nonnull ResourceKey<Level> dimension = ResourceKey.create(Registries.DIMENSION,
             ResourceLocation.fromNamespaceAndPath("test", "registry"));
 
-        return new StationData(dimension, endpointId, position);
+        return GlobalPos.of(dimension, position);
     }
 
     private static final class TestEndpoint implements ITradeEndpoint
     {
-        private final StationData identity;
+        private final GlobalPos identity;
 
-        private TestEndpoint(StationData identity)
+        private TestEndpoint(GlobalPos identity)
         {
             this.identity = identity;
         }
 
         @Override
-        public StationData getTradeEndpointIdentity()
+        public GlobalPos getTradeEndpointIdentity()
         {
             return identity;
         }
 
         @Override
-        public ResourceKey<Level> getTradeEndpointDimension()
-        {
-            return identity.getDimension();
-        }
-
-        @Override
-        public BlockPos getTradeEndpointPosition()
-        {
-            return identity.getBuildingPosition();
-        }
-
-        @Override
         public BlockPos getRailStartPosition()
         {
-            return identity.getBuildingPosition();
+            return identity.pos();
         }
 
         @Override

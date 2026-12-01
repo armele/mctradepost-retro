@@ -2,9 +2,13 @@ package com.deathfrog.mctradepost.api.trade;
 
 import java.util.List;
 
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeEndpointAttachmentManager;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
+import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.IColonyManager;
 
+import net.minecraft.core.GlobalPos;
 import net.minecraft.server.MinecraftServer;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
@@ -21,13 +25,22 @@ public final class TradeEndpointRegistry
      * Registers a live adapter endpoint.
      *
      * @param endpoint endpoint to register
-     * @throws IllegalArgumentException if its identity is not adapter-reserved or does not match its coordinates
-     * @throws IllegalStateException if called off-thread or the identity is already registered
+     * @return registration result, including idempotent and conflicting registrations
+     * @throws IllegalArgumentException if the endpoint does not provide an identity
+     * @throws IllegalStateException if called off-thread
      */
-    public static void register(ITradeEndpoint endpoint)
+    public static TradeEndpointRegistrationResult register(ITradeEndpoint endpoint)
     {
         requireServerThread();
-        STATE.register(endpoint);
+        if (endpoint == null || endpoint.getTradeEndpointIdentity() == null)
+        {
+            throw new IllegalArgumentException("A registered endpoint must provide an identity.");
+        }
+        if (hasNativeEndpoint(endpoint.getTradeEndpointIdentity()))
+        {
+            return TradeEndpointRegistrationResult.NATIVE_ENDPOINT_CONFLICT;
+        }
+        return STATE.register(endpoint);
     }
 
     /**
@@ -61,7 +74,8 @@ public final class TradeEndpointRegistry
         {
             return false;
         }
-        if (!TradeEndpointAttachmentManager.withdraw(endpoint.getTradeEndpointIdentity()))
+        StationData identity = StationData.forRegisteredEndpoint(endpoint.getTradeEndpointIdentity());
+        if (!TradeEndpointAttachmentManager.withdraw(identity))
         {
             return false;
         }
@@ -75,7 +89,7 @@ public final class TradeEndpointRegistry
      * @return live endpoint, or {@code null} while its owner is unloaded
      * @throws IllegalStateException if called off the server thread
      */
-    public static ITradeEndpoint resolve(StationData identity)
+    public static ITradeEndpoint resolve(GlobalPos identity)
     {
         requireServerThread();
         return STATE.resolve(identity);
@@ -87,7 +101,7 @@ public final class TradeEndpointRegistry
      * @return registered adapter identities; modifying the returned list does not affect the registry
      * @throws IllegalStateException if called off the server thread
      */
-    public static List<StationData> getDiscoverableEndpoints()
+    public static List<GlobalPos> getDiscoverableEndpoints()
     {
         requireServerThread();
         return STATE.identities();
@@ -107,7 +121,7 @@ public final class TradeEndpointRegistry
         {
             throw new IllegalStateException("Only the registered endpoint may mark its offers dirty.");
         }
-        TradeEndpointAttachmentManager.markOffersDirty(endpoint.getTradeEndpointIdentity());
+        TradeEndpointAttachmentManager.markOffersDirty(StationData.forRegisteredEndpoint(endpoint.getTradeEndpointIdentity()));
     }
 
     /**
@@ -132,5 +146,11 @@ public final class TradeEndpointRegistry
         {
             throw new IllegalStateException("Trade endpoints may only be accessed on the active server thread.");
         }
+    }
+
+    private static boolean hasNativeEndpoint(GlobalPos identity)
+    {
+        IColony colony = IColonyManager.getInstance().getColonyByPosFromDim(identity.dimension(), identity.pos());
+        return colony != null && colony.getServerBuildingManager().getBuilding(identity.pos()) instanceof ITradeCapable;
     }
 }
