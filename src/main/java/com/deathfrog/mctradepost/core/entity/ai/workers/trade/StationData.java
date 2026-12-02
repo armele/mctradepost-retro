@@ -53,7 +53,7 @@ public class StationData
      * @param building building to describe
      */
     @SuppressWarnings("null")
-    public StationData(ITradeCapable building)
+    public StationData(@Nonnull ITradeCapable building)
     {
         this.buildingposition = building.getPosition();
         colonyId = building.getColony().getID();
@@ -97,7 +97,7 @@ public class StationData
      * @param identity dimension-qualified endpoint position
      * @return registered endpoint station data
      */
-    public static StationData forRegisteredEndpoint(@Nonnull GlobalPos identity)
+    public static @Nonnull StationData forRegisteredEndpoint(@Nonnull GlobalPos identity)
     {
         return new StationData(identity, TradeEndpointKind.REGISTERED);
     }

@@ -136,13 +136,13 @@ class TradeEndpointRegistryStateTest
         }
 
         @Override
-        public boolean acceptShipment(UUID transactionId, ItemStorage item)
+        public boolean acceptShipment(TradeEndpointShipment shipment)
         {
             return true;
         }
 
         @Override
-        public void onShipmentDelivered(UUID transactionId)
+        public void onShipmentDelivered(TradeEndpointShipment shipment)
         {
         }
 

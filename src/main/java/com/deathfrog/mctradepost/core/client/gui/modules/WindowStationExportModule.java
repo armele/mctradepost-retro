@@ -236,11 +236,13 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                     return;
                 }
 
-                helpPane.setVisible(false);
-                exportDisplayList.setVisible(true);
-
                 final ExportGui export = potentialExportMap.get(index);
                 final StationData destinationStation = export.getDestinationStation();
+
+                if (destinationStation == null) return;
+
+                helpPane.setVisible(false);
+                exportDisplayList.setVisible(true);
 
                 final Box wrapperBox = rowPane.findPaneOfTypeByID("stationx", Box.class);
                 wrapperBox.setPosition(wrapperBox.getX(), wrapperBox.getY());
@@ -336,10 +338,13 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
 
                 for (StationData station : stations.values())
                 {
+                    if (station == null) continue;
+
                     if (!stationView.shouldAttemptConnection(station))
                     {
                         continue;
                     }
+                    
                     if (station.isAdapterEndpoint())
                     {
                         for (TradeEndpointImportOffer offer : stationView.getEndpointOffers(station))

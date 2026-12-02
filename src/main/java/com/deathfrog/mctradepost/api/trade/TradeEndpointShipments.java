@@ -3,6 +3,8 @@ package com.deathfrog.mctradepost.api.trade;
 import java.util.Objects;
 import java.util.UUID;
 
+import javax.annotation.Nonnull;
+
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationExportModule;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModules;
@@ -33,7 +35,7 @@ public final class TradeEndpointShipments
      * @throws IllegalStateException if called off the active server thread
      */
     public static TradeEndpointShipmentResult submitExternalSourceShipment(ITradeEndpoint source,
-        StationData destinationStation, TradeEndpointExportOffer offer, UUID transactionId)
+        @Nonnull StationData destinationStation, TradeEndpointExportOffer offer, UUID transactionId)
     {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(destinationStation, "destinationStation");
@@ -47,10 +49,6 @@ public final class TradeEndpointShipments
         }
 
         StationData sourceData = StationData.forRegisteredEndpoint(sourceIdentity);
-        if (sourceData == null)
-        {
-            return rejected(transactionId, "Null source data for source identity.");
-        }
 
         ITradeCapable resolvedDestination = destinationStation.getStation();
         if (!(resolvedDestination instanceof BuildingStation station))

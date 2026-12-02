@@ -652,6 +652,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             // Commit the departure only after both sides of the inventory transaction succeed. A failed attempt must remain eligible
             // to retry later the same day and must never look like a shipment that is permanently in transit.
+            currentExport.snapshotTransportModes(tcr.getRoute());
             currentExport.setTrackDistance(trackDistance);
             currentExport.setShipDistance(0);
             currentExport.setLastShipDay(building.getColony().getDay());
@@ -708,6 +709,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
      *
      * @return true if a station with an unknown connection status is found, false otherwise.
      */
+    @SuppressWarnings("null")
     protected boolean shouldCheckConnection() 
     { 
 
@@ -726,6 +728,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
                 StationData candidate = new StationData(tradeCapableBuilding);
                 StationData localStation = new StationData(building);
+
                 if (candidate.equals(localStation))
                 {
                     continue;
@@ -855,6 +858,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
      *
      * @return IDLE state.
      */
+    @SuppressWarnings("null")
     protected IAIState checkConnection()
     {
         currentTargetWalkingPosition = null;
@@ -916,6 +920,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 {
                     ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
                     StationData localStation = new StationData(building);
+                    
                     if (endpoint == null || !endpoint.mayConnect(localStation))
                     {
                         connectionResult.setConnected(false);

@@ -22,6 +22,8 @@ import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
 import com.deathfrog.mctradepost.api.entity.GhostBoatEntity;
 import com.deathfrog.mctradepost.api.entity.AirshipEntity;
 import com.deathfrog.mctradepost.api.entity.WagonEntity;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
+import com.deathfrog.mctradepost.api.trade.TradeTransportMode;
 import com.deathfrog.mctradepost.api.util.ChunkUtil;
 import com.deathfrog.mctradepost.api.util.ItemHandlerHelpers;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
@@ -94,6 +96,8 @@ public class ExportData
     private boolean sourceCargoReserved;
     private boolean sourceCargoCommitted;
     private boolean sellerPaymentNotified;
+    private boolean sellerPaymentFailureWarned;
+    private @Nonnull List<TradeTransportMode> transportModes;
 
     // By default, ship infinitely. If set >0, the export will only be shipped shipmentCountdown number of times.
     private int shipmentCountdown = -1;
@@ -155,6 +159,7 @@ public class ExportData
         this(shipmentId, null, sourceStationData, destinationStationData, tradeItem, cost, reverse);
     }
 
+    @SuppressWarnings("null")
     private ExportData(@Nonnull UUID shipmentId, @Nullable ITradeCapable sourceStation,
         @Nullable StationData sourceStationData, @Nonnull StationData destinationStationData, ItemStorage tradeItem, int cost,
         boolean reverse)
@@ -172,6 +177,8 @@ public class ExportData
         this.sourceCargoReserved = false;
         this.sourceCargoCommitted = false;
         this.sellerPaymentNotified = false;
+        this.sellerPaymentFailureWarned = false;
+        this.transportModes = List.of();
         this.shipDistance = -1;
         this.trackDistance = -1;
         this.lastShipDay = -1;
@@ -300,6 +307,116 @@ public class ExportData
     public void setSellerPaymentNotified(boolean sellerPaymentNotified)
     {
         this.sellerPaymentNotified = sellerPaymentNotified;
+    }
+
+    /**
+     * Marks a non-temporary seller-payment failure as warned for this runtime shipment instance.
+     * This state is deliberately not persisted so an unresolved failure is reported again after restart.
+     *
+     * @return {@code true} only when this is the first warning for the shipment in the current runtime
+     */
+    public boolean markSellerPaymentFailureWarned()
+    {
+        if (sellerPaymentFailureWarned)
+        {
+            return false;
+        }
+        sellerPaymentFailureWarned = true;
+        return true;
+    }
+
+    /**
+     * Snapshots the public transport characteristics of the committed route.
+     *
+     * @param route committed shipment route, or {@code null} when unavailable
+     */
+    public void snapshotTransportModes(@Nullable TrackRoute route)
+    {
+        TrackRoute shipmentRoute = route != null && travelsRouteInReverse() ? route.reversed() : route;
+        transportModes = transportModesForRoute(shipmentRoute);
+    }
+
+    /**
+     * Converts an internal route to its immutable public transport characteristics.
+     *
+     * @param route shipment route, or {@code null} when unavailable
+     * @return distinct modes and route transitions ordered by first use
+     */
+    @SuppressWarnings("null")
+    public static @Nonnull List<TradeTransportMode> transportModesForRoute(@Nullable TrackRoute route)
+    {
+        List<TradeTransportMode> modes = new ArrayList<>();
+        if (route != null)
+        {
+            for (TrackRoute.Segment segment : route.segments())
+            {
+                TradeTransportMode mode = publicTransportMode(segment.type());
+                if (mode != null && !modes.contains(mode))
+                {
+                    modes.add(mode);
+                }
+            }
+        }
+
+        return List.copyOf(modes);
+    }
+
+    /**
+     * Restores the persisted transport-mode snapshot.
+     *
+     * @param transportModes persisted modes ordered by first use
+     */
+    @SuppressWarnings("null")
+    public void setTransportModes(@Nonnull List<TradeTransportMode> transportModes)
+    {
+        this.transportModes = List.copyOf(Objects.requireNonNull(transportModes, "transportModes"));
+    }
+
+    /**
+     * Gets the immutable transport-mode snapshot captured at dispatch.
+     *
+     * @return modes and route transitions ordered by first use
+     */
+    public @Nonnull List<TradeTransportMode> getTransportModes()
+    {
+        return transportModes;
+    }
+
+    /**
+     * Creates the immutable endpoint callback context for this shipment.
+     *
+     * @param fallbackSource source identity used only for a legacy record lacking persisted source data
+     * @return complete shipment context
+     */
+    public @Nonnull TradeEndpointShipment createEndpointShipment(@Nonnull StationData fallbackSource)
+    {
+        StationData source = sourceStationData == null ? fallbackSource : sourceStationData;
+        return new TradeEndpointShipment(transactionId, source, tradeItem, cost, transportModes);
+    }
+
+    private static @Nullable TradeTransportMode publicTransportMode(TrackRoute.SegmentType type)
+    {
+        if (type == TrackRoute.SegmentType.RAIL)
+        {
+            return TradeTransportMode.RAIL;
+        }
+        if (type == TrackRoute.SegmentType.ROAD)
+        {
+            return TradeTransportMode.ROAD;
+        }
+        if (type == TrackRoute.SegmentType.WATER)
+        {
+            return TradeTransportMode.WATER;
+        }
+        if (type == TrackRoute.SegmentType.AIR || type == TrackRoute.SegmentType.AIR_TRANSIT)
+        {
+            return TradeTransportMode.AIR;
+        }
+        if (type == TrackRoute.SegmentType.TRANSFER)
+        {
+            return TradeTransportMode.NETHER_PORTAL;
+        }
+        return null;
     }
 
     public @Nonnull StationData getDestinationStationData()

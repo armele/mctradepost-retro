@@ -8,6 +8,7 @@ import java.util.List;
 
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
 import com.deathfrog.mctradepost.api.util.MCTPInventoryUtils;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationImportModule;
@@ -140,25 +141,25 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
 
     /** {@inheritDoc} */
     @Override
-    default boolean acceptShipment(UUID transactionId, ItemStorage item)
+    default boolean acceptShipment(TradeEndpointShipment shipment)
     {
         NativeTradeTransactionLedger ledger = getTradeTransactionLedger();
         if (ledger != null)
         {
-            return ledger.acceptShipment(this, transactionId, item);
+            return ledger.acceptShipment(this, shipment.transactionId(), shipment.cargo());
         }
-        MCTPInventoryUtils.insertOrDropByQuantity(this, item);
+        MCTPInventoryUtils.insertOrDropByQuantity(this, shipment.cargo());
         return true;
     }
 
     /** {@inheritDoc} */
     @Override
-    default void onShipmentDelivered(UUID transactionId)
+    default void onShipmentDelivered(TradeEndpointShipment shipment)
     {
         NativeTradeTransactionLedger ledger = getTradeTransactionLedger();
         if (ledger != null)
         {
-            ledger.complete(this, transactionId);
+            ledger.complete(this, shipment.transactionId());
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.deathfrog.mctradepost.core.colony.buildings.modules;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +19,7 @@ import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointExportOffer;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
+import com.deathfrog.mctradepost.api.trade.TradeTransportMode;
 import com.deathfrog.mctradepost.core.blocks.blockentity.MooringBayBlockEntity;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.MCTPInventoryUtils;
@@ -31,6 +34,7 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnectio
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
 import com.minecolonies.api.colony.IColony;
+import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
 import com.minecolonies.api.colony.buildings.modules.IAltersRequiredItems;
 import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
@@ -48,6 +52,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.item.Item;
@@ -105,6 +110,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
     private static final String TAG_SOURCE_CARGO_RESERVED = "sourceCargoReserved";
     private static final String TAG_SOURCE_CARGO_COMMITTED = "sourceCargoCommitted";
     private static final String TAG_SELLER_PAYMENT_NOTIFIED = "sellerPaymentNotified";
+    private static final String TAG_TRANSPORT_MODES = "transportModes";
 
     /**
      * Tag for the last day this export was shipped.
@@ -226,6 +232,25 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                 exportData.setSourceCargoReserved(compoundNBT.getBoolean(TAG_SOURCE_CARGO_RESERVED));
                 exportData.setSourceCargoCommitted(compoundNBT.getBoolean(TAG_SOURCE_CARGO_COMMITTED));
                 exportData.setSellerPaymentNotified(compoundNBT.getBoolean(TAG_SELLER_PAYMENT_NOTIFIED));
+                List<TradeTransportMode> transportModes = new ArrayList<>();
+                ListTag transportModeTags = compoundNBT.getList(TAG_TRANSPORT_MODES, Tag.TAG_STRING);
+                for (int modeIndex = 0; modeIndex < transportModeTags.size(); modeIndex++)
+                {
+                    try
+                    {
+                        TradeTransportMode mode = TradeTransportMode.valueOf(transportModeTags.getString(modeIndex));
+                        if (!transportModes.contains(mode))
+                        {
+                            transportModes.add(mode);
+                        }
+                    }
+                    catch (IllegalArgumentException exception)
+                    {
+                        LOGGER.warn("Unknown transport mode '{}' for shipment {}; ignoring it.",
+                            transportModeTags.getString(modeIndex), shipmentId);
+                    }
+                }
+                exportData.setTransportModes(transportModes);
                 if (reverse)
                 {
                     ExportData.ReturnShipmentState state = shipDistance >= 0
@@ -320,6 +345,12 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             compoundNBT.putBoolean(TAG_SOURCE_CARGO_RESERVED, exportData.isSourceCargoReserved());
             compoundNBT.putBoolean(TAG_SOURCE_CARGO_COMMITTED, exportData.isSourceCargoCommitted());
             compoundNBT.putBoolean(TAG_SELLER_PAYMENT_NOTIFIED, exportData.isSellerPaymentNotified());
+            ListTag transportModes = new ListTag();
+            for (TradeTransportMode mode : exportData.getTransportModes())
+            {
+                transportModes.add(StringTag.valueOf(mode.name()));
+            }
+            compoundNBT.put(TAG_TRANSPORT_MODES, transportModes);
 
             if (exportData.getSourceStationData() != null)
             {
@@ -464,7 +495,14 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
      */
     public ExportData addReturn(ITradeCapable fromBuilding, final ItemStorage itemToDeliver)
     {
-        ExportData addedExport = new ExportData(fromBuilding, new StationData((ITradeCapable)building), itemToDeliver, 0, true);
+        IBuilding localBuilding = building;
+
+        if (localBuilding == null)
+        {
+            throw new IllegalAccessError("Null building while attempting to add returned ExportData.");
+        }
+
+        ExportData addedExport = new ExportData(fromBuilding, new StationData((ITradeCapable)localBuilding), itemToDeliver, 0, true);
         exportList.add(addedExport);
 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Added 'return' export {} from {}. Post-addition size: {}", 
@@ -1025,6 +1063,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             markDirty();
         }
 
+        shipment.snapshotTransportModes(connection.getRoute());
         shipment.setTrackDistance(connection.getRouteDistance());
         shipment.setShipDistance(0);
         shipment.setLastShipDay(station.getColony().getDay());

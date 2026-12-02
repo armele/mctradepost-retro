@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointConnectionState;
@@ -1324,9 +1325,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             markTradesDirty();
         }
 
+        TradeEndpointShipment endpointShipment = exportData.createEndpointShipment(new StationData(this));
         if (!exportData.isShipmentAccepted())
         {
-            if (!remoteEndpoint.acceptShipment(exportData.getTransactionId(), exportData.getTradeItem()))
+            if (!remoteEndpoint.acceptShipment(endpointShipment))
             {
                 remoteEndpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
                 MCTPInventoryUtils.insertOrDropByQuantity(this, exportData.getTradeItem());
@@ -1428,7 +1430,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 });
         }
 
-        remoteEndpoint.onShipmentDelivered(exportData.getTransactionId());
+        remoteEndpoint.onShipmentDelivered(endpointShipment);
         this.onShipmentDelivered(exportData);
 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Resetting export."));
@@ -1461,9 +1463,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         {
             return;
         }
+        TradeEndpointShipment endpointShipment = shipment.createEndpointShipment(new StationData(this));
         if (!shipment.isShipmentAccepted())
         {
-            if (!acceptShipment(shipment.getTransactionId(), shipment.getTradeItem()))
+            if (!acceptShipment(endpointShipment))
             {
                 return;
             }
@@ -1490,10 +1493,18 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             TradeEndpointSourceResult result = source.settleExportPayment(shipment.getTransactionId(), shipment.getCost());
             if (!result.isSuccessful())
             {
+                if (!result.isRetryable() && shipment.markSellerPaymentFailureWarned())
+                {
+                    LOGGER.warn("External seller payment settlement failed for a non-temporary reason for shipment {} transaction {} "
+                            + "from endpoint {} at price {}: {}. The completed cargo and committed native payment remain pending "
+                            + "for idempotent settlement recovery.",
+                        shipment.getShipmentId(), shipment.getTransactionId(), source.getTradeEndpointIdentity(),
+                        shipment.getCost(), result);
+                }
                 return;
             }
             shipment.setSellerPaymentNotified(true);
-            onShipmentDelivered(shipment.getTransactionId());
+            onShipmentDelivered(endpointShipment);
             shipment.setShipmentCountdown(0);
             shipment.setShipDistance(-1);
             shipment.discardCart();
@@ -1934,7 +1945,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      */
     public void initiateShipment(ItemStorage thingsToDeliver,
         IRequest<?> associatedRequest,
-        BuildingOutpost outpostDestination,
+        @Nonnull BuildingOutpost outpostDestination,
         int car)
     {
         BuildingStationExportModule exports = this.getModule(MCTPBuildingModules.EXPORTS);

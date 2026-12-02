@@ -18,6 +18,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import javax.annotation.Nonnull;
+
 import org.jetbrains.annotations.NotNull;
 
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
@@ -73,7 +75,7 @@ public class StationView extends AbstractBuildingView
      * @param station endpoint identity
      * @return safe client-visible name
      */
-    public Component getEndpointDisplayName(StationData station)
+    public Component getEndpointDisplayName(@Nonnull StationData station)
     {
         return endpointNames.getOrDefault(station,
             Component.literal("Trade endpoint " + station.getColonyId() + " at " + station.getBuildingPosition().toShortString()));
@@ -85,7 +87,7 @@ public class StationView extends AbstractBuildingView
      * @param station endpoint identity
      * @return adapter offers, or an empty list
      */
-    public List<TradeEndpointImportOffer> getEndpointOffers(StationData station)
+    public List<TradeEndpointImportOffer> getEndpointOffers(@Nonnull StationData station)
     {
         return endpointOffers.getOrDefault(station, List.of());
     }
@@ -96,7 +98,7 @@ public class StationView extends AbstractBuildingView
      * @param station destination station
      * @return true when route discovery is enabled
      */
-    public boolean shouldAttemptConnection(StationData station)
+    public boolean shouldAttemptConnection(@Nonnull StationData station)
     {
         return connectionAttempts.contains(station);
     }
@@ -107,7 +109,7 @@ public class StationView extends AbstractBuildingView
      * @param station destination station
      * @param enabled whether discovery should be enabled
      */
-    public void setConnectionAttempt(StationData station, boolean enabled)
+    public void setConnectionAttempt(@Nonnull StationData station, boolean enabled)
     {
         if (enabled)
         {
@@ -128,7 +130,7 @@ public class StationView extends AbstractBuildingView
      * @param station The station data object for which the track connection status is being retrieved.
      * @return The track connection status of the given station data object, or TrackConnectionStatus.UNKNOWN if unknown.
      */
-    public TrackConnectionStatus stationConnectionStatus(StationData station)
+    public TrackConnectionStatus stationConnectionStatus(@Nonnull StationData station)
     {
         Boolean connected = connectionstatus.get(station);
 
@@ -143,7 +145,7 @@ public class StationView extends AbstractBuildingView
     }
 
     /** @return distinct transport modes in outbound order for the cached connection */
-    public List<TrackRoute.SegmentType> stationConnectionModes(StationData station)
+    public List<TrackRoute.SegmentType> stationConnectionModes(@Nonnull StationData station)
     {
         return connectionModes.getOrDefault(station, List.of());
     }
@@ -154,7 +156,7 @@ public class StationView extends AbstractBuildingView
      * @param station destination station whose route is being queried
      * @return immutable dimension identifiers in first-use order
      */
-    public List<ResourceLocation> stationConnectionDimensions(StationData station)
+    public List<ResourceLocation> stationConnectionDimensions(@Nonnull StationData station)
     {
         return connectionDimensions.getOrDefault(station, List.of());
     }
@@ -165,7 +167,7 @@ public class StationView extends AbstractBuildingView
      * @param station destination station whose route is being queried
      * @return failure diagnostic, or {@code null} when no useful frontier was retained
      */
-    public RouteFailureDiagnostic stationConnectionFailure(StationData station)
+    public RouteFailureDiagnostic stationConnectionFailure(@Nonnull StationData station)
     {
         return connectionFailures.get(station);
     }

@@ -98,6 +98,9 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
             return;
         }
         StationData station = stations.values().toArray(new StationData[0])[row];
+
+        if (station == null) return;
+
         StationView stationView = (StationView) buildingView;
         boolean enabled = !stationView.shouldAttemptConnection(station);
         stationView.setConnectionAttempt(station, enabled);
@@ -172,6 +175,8 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
 
                 final StationData station = stations.values().toArray(new StationData[0])[index];
 
+                if (station == null) return;
+
                 final Box wrapperBox = rowPane.findPaneOfTypeByID("stationx", Box.class);
                 wrapperBox.setPosition(wrapperBox.getX(), wrapperBox.getY());
                 wrapperBox.setSize(wrapperBox.getParent().getWidth(), wrapperBox.getHeight());
@@ -217,7 +222,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
     }
 
     /** Builds the status label and its ordered, distinct transport-mode and dimension summary. */
-    private static Component connectionStatusText(StationView stationView, StationData station, StationData.TrackConnectionStatus status)
+    private static Component connectionStatusText(StationView stationView, @Nonnull StationData station, StationData.TrackConnectionStatus status)
     {
         if (status != StationData.TrackConnectionStatus.CONNECTED)
         {
@@ -255,7 +260,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         return Component.translatableWithFallback(dimension.toLanguageKey("dimension"), dimension.getPath()).getString();
     }
 
-    private static Component connectionTooltipText(StationView stationView, StationData station,
+    private static Component connectionTooltipText(StationView stationView, @Nonnull StationData station,
         StationData.TrackConnectionStatus status, Component statusText)
     {
         if (status != StationData.TrackConnectionStatus.DISCONNECTED)

@@ -3,6 +3,8 @@ package com.deathfrog.mctradepost.api.trade;
 import java.util.List;
 import java.util.UUID;
 
+import javax.annotation.Nonnull;
+
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.minecolonies.api.crafting.ItemStorage;
 
@@ -135,7 +137,7 @@ public interface ITradeEndpoint
      * @param station prospective native Trade Station identity
      * @return {@code true} to admit the connection
      */
-    default boolean mayConnect(StationData station)
+    default boolean mayConnect(@Nonnull StationData station)
     {
         return true;
     }
@@ -147,7 +149,7 @@ public interface ITradeEndpoint
      * @param station native Trade Station identity
      * @param state connection state
      */
-    default void onConnectionUpdated(StationData station, TradeEndpointConnectionState state)
+    default void onConnectionUpdated(@Nonnull StationData station, TradeEndpointConnectionState state)
     {
     }
     /**
@@ -210,18 +212,17 @@ public interface ITradeEndpoint
     /**
      * Accepts delivered cargo. Repeated calls with the same ID must not insert cargo twice.
      *
-     * @param transactionId stable shipment transaction ID
-     * @param item delivered item and quantity
+     * @param shipment immutable shipment context
      * @return {@code true} when the shipment is accepted or was accepted previously
      */
-    boolean acceptShipment(UUID transactionId, ItemStorage item);
+    boolean acceptShipment(TradeEndpointShipment shipment);
 
     /**
      * Notifies the endpoint that an accepted shipment completed settlement.
      *
-     * @param transactionId stable shipment transaction ID
+     * @param shipment immutable shipment context, equivalent to the context supplied during acceptance
      */
-    void onShipmentDelivered(UUID transactionId);
+    void onShipmentDelivered(TradeEndpointShipment shipment);
 
     /**
      * Marks endpoint-owned state dirty after a pipeline change and refreshes attached native station views. Adapters should also call

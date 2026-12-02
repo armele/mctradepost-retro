@@ -2,6 +2,7 @@ package com.deathfrog.mctradepost.core.colony.buildings.modules;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.UUID;
 
@@ -31,5 +32,15 @@ class ExportDataTransactionTest
         assertFalse(exportData.isShipmentAccepted());
         assertFalse(exportData.isPaymentSettled());
         assertFalse(exportData.isLegacyPaymentDebited());
+    }
+
+    /** A non-temporary seller-payment failure is reported only once by each runtime shipment instance. */
+    @Test
+    void sellerPaymentFailureWarningIsClaimedOnce()
+    {
+        ExportData exportData = new ExportData(null, StationData.EMPTY, (ItemStorage) null, 5, false);
+
+        assertTrue(exportData.markSellerPaymentFailureWarned());
+        assertFalse(exportData.markSellerPaymentFailureWarned());
     }
 }
