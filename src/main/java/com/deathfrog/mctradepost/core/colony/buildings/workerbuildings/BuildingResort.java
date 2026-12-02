@@ -6,6 +6,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
 
 import javax.annotation.Nullable;
 
@@ -25,6 +28,23 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.ResortGuestListMo
 import com.deathfrog.mctradepost.core.entity.ai.workers.minimal.EntityAIBurnoutTask;
 import com.deathfrog.mctradepost.core.entity.ai.workers.minimal.Vacationer;
 import com.deathfrog.mctradepost.core.entity.ai.workers.minimal.Vacationer.VacationState;
+import com.deathfrog.mctradepost.api.entity.pets.PetHelper;
+import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
+import com.deathfrog.mctradepost.api.resort.DemandSuppliedContext;
+import com.deathfrog.mctradepost.api.resort.CheckInLostContext;
+import com.deathfrog.mctradepost.api.resort.CheckInLostReason;
+import com.deathfrog.mctradepost.api.util.EconomicConstants;
+import com.deathfrog.mctradepost.api.resort.IResortVisitorProvider;
+import com.deathfrog.mctradepost.api.resort.RelaxationSpotResult;
+import com.deathfrog.mctradepost.api.resort.ResortOperationResult;
+import com.deathfrog.mctradepost.api.resort.ResortReservation;
+import com.deathfrog.mctradepost.api.resort.ResortReservationResult;
+import com.deathfrog.mctradepost.api.resort.ResortVisitContext;
+import com.deathfrog.mctradepost.api.resort.ResortVisitState;
+import com.deathfrog.mctradepost.api.resort.ResortVisitQueryResult;
+import com.deathfrog.mctradepost.api.resort.ResortVisitSnapshot;
+import com.deathfrog.mctradepost.api.resort.ResortVisitorRegistry;
+import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.ExternalResortGuestView;
 import com.minecolonies.api.colony.ICitizenData;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -32,6 +52,8 @@ import com.minecolonies.api.colony.jobs.registry.JobEntry;
 import com.minecolonies.api.crafting.IGenericRecipe;
 import com.minecolonies.api.entity.citizen.AbstractEntityCitizen;
 import com.minecolonies.api.util.CraftingUtils;
+import com.minecolonies.api.util.StatsUtil;
+import com.minecolonies.core.util.AdvancementUtils;
 import com.minecolonies.api.util.OptionalPredicate;
 import com.minecolonies.core.colony.buildings.AbstractBuilding;
 import com.minecolonies.core.colony.buildings.modules.AbstractCraftingBuildingModule;
@@ -43,6 +65,11 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.Containers;
+import net.neoforged.neoforge.items.IItemHandler;
+import net.neoforged.neoforge.items.ItemHandlerHelper;
 
 /*
  * Inspired by, and modeled after, a combination of the Hospital and Restaurant
@@ -52,6 +79,8 @@ public class BuildingResort extends AbstractBuilding
     public static final Logger LOGGER = LogUtils.getLogger();
 
     protected final static String GUEST_TAG_ID = "guests";
+    private static final String EXTERNAL_VISITS_TAG_ID = "externalResortVisits";
+    private static final int CHECK_IN_DISTANCE = 4;
     protected final static int ADVERTISING_COOLDOWN_MAX = MCTPConfig.advertisingCooldown.get();      // In colony ticks (500 regular
                                                                                                      // ticks)
     protected int advertisingCooldown = ADVERTISING_COOLDOWN_MAX;
@@ -83,6 +112,7 @@ public class BuildingResort extends AbstractBuilding
     protected static Map<Integer, EntityAIBurnoutTask> advertisingMap = new HashMap<Integer, EntityAIBurnoutTask>();
 
     private final Map<Integer, Vacationer> guests = new ConcurrentHashMap<Integer, Vacationer>();
+    private final Map<UUID, ExternalResortVisit> externalVisits = new ConcurrentHashMap<UUID, ExternalResortVisit>();
 
     public BuildingResort(@NotNull IColony colony, BlockPos pos)
     {
@@ -106,7 +136,7 @@ public class BuildingResort extends AbstractBuilding
      */
     public boolean makeReservation(Vacationer guest)
     {
-        if (guests.size() < (getBuildingLevel() * GUESTS_PER_LEVEL))
+        if (guests.size() + externalVisits.size() < (getBuildingLevel() * GUESTS_PER_LEVEL))
         {
             TraceUtils.dynamicTrace(TRACE_BURNOUT,
                 () -> LOGGER.info("New reservation for {} to fix {}.", guest.getCivilianId(), guest.getBurntSkill()));
@@ -133,7 +163,7 @@ public class BuildingResort extends AbstractBuilding
      */
     public boolean isFull()
     {
-        return guests.size() >= (getBuildingLevel() * GUESTS_PER_LEVEL);
+        return guests.size() + externalVisits.size() >= (getBuildingLevel() * GUESTS_PER_LEVEL);
     }
 
     /**
@@ -185,8 +215,11 @@ public class BuildingResort extends AbstractBuilding
             {
                 removeGuestFile(guest.getCivilianId());
             }
+            cancelAllExternalVisits();
             return;
         }
+
+        validateExternalVisitors();
 
         for (Vacationer guest : getGuests())
         {
@@ -320,6 +353,7 @@ public class BuildingResort extends AbstractBuilding
     {
         super.deserializeNBT(provider, compound);
         guests.clear();
+        externalVisits.clear();
 
         ListTag guestTagList = compound.getList(GUEST_TAG_ID, 10);
 
@@ -332,6 +366,20 @@ public class BuildingResort extends AbstractBuilding
                 Vacationer guestFile = new Vacationer(vacationCompound);
                 guestFile.setResort(this);
                 this.guests.put(guestId, guestFile);
+            }
+        }
+
+        ListTag externalVisitTags = compound.getList(EXTERNAL_VISITS_TAG_ID, 10);
+        for (int i = 0; i < externalVisitTags.size(); i++)
+        {
+            try
+            {
+                ExternalResortVisit visit = ExternalResortVisit.read(externalVisitTags.getCompound(i), provider);
+                externalVisits.put(visit.getVisitId(), visit);
+            }
+            catch (RuntimeException exception)
+            {
+                LOGGER.error("Unable to restore an external resort visit at {}.", getPosition(), exception);
             }
         }
 
@@ -369,6 +417,16 @@ public class BuildingResort extends AbstractBuilding
             }
 
             compound.put(GUEST_TAG_ID, guestTagList);
+        }
+
+        if (!externalVisits.isEmpty())
+        {
+            ListTag externalVisitTags = new ListTag();
+            for (ExternalResortVisit visit : externalVisits.values())
+            {
+                externalVisitTags.add(visit.write(provider));
+            }
+            compound.put(EXTERNAL_VISITS_TAG_ID, externalVisitTags);
         }
 
         return compound;
@@ -427,6 +485,550 @@ public class BuildingResort extends AbstractBuilding
     }
 
     /**
+     * Attempts to admit an external or logical visitor.
+     *
+     * @param reservation immutable reservation request
+     * @return admission outcome
+     */
+    public ResortReservationResult reserveExternalVisitor(final ResortReservation reservation)
+    {
+        if (reservation == null || reservation.providerId() == null || reservation.visitorKey() == null
+            || reservation.visitorKey().isBlank() || reservation.displayName() == null || reservation.providerData() == null)
+        {
+            return new ResortReservationResult(ResortReservationResult.Status.INVALID_REQUEST, Optional.empty());
+        }
+        if (ResortVisitorRegistry.get(reservation.providerId()).isEmpty())
+        {
+            return new ResortReservationResult(ResortReservationResult.Status.UNKNOWN_PROVIDER, Optional.empty());
+        }
+        for (ItemStack demand : reservation.demands())
+        {
+            if (demand.isEmpty() || demand.getCount() <= 0)
+            {
+                return new ResortReservationResult(ResortReservationResult.Status.INVALID_REQUEST, Optional.empty());
+            }
+        }
+        for (IBuilding colonyBuilding : getColony().getServerBuildingManager().getBuildings().values())
+        {
+            if (colonyBuilding instanceof BuildingResort otherResort
+                && otherResort.hasExternalVisitor(reservation.providerId(), reservation.visitorKey()))
+            {
+                return new ResortReservationResult(ResortReservationResult.Status.DUPLICATE_VISITOR, Optional.empty());
+            }
+        }
+        if (isFull())
+        {
+            return new ResortReservationResult(ResortReservationResult.Status.FULL, Optional.empty());
+        }
+        UUID visitId = UUID.randomUUID();
+        externalVisits.put(visitId, new ExternalResortVisit(visitId, reservation));
+        markGuestListDirty();
+        return new ResortReservationResult(ResortReservationResult.Status.ACCEPTED, Optional.of(visitId));
+    }
+
+    /**
+     * Queries an active external or logical visit owned by this Resort.
+     *
+     * @param visitId visit ID
+     * @return found snapshot or a visit-not-found result
+     */
+    public ResortVisitQueryResult getExternalVisit(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.get(visitId);
+        if (visit == null)
+        {
+            return new ResortVisitQueryResult(ResortVisitQueryResult.Status.VISIT_NOT_FOUND, Optional.empty());
+        }
+        ResortVisitSnapshot snapshot = new ResortVisitSnapshot(
+            visit.getVisitId(),
+            visit.getState(),
+            Optional.ofNullable(visit.getRelaxationSpot()),
+            createRemainingDemands(visit),
+            visit.getEntityId().isPresent());
+        return new ResortVisitQueryResult(ResortVisitQueryResult.Status.FOUND, Optional.of(snapshot));
+    }
+
+    /**
+     * Assigns a free tagged relaxation position to a visit.
+     *
+     * @param visitId visit ID
+     * @return assigned position or failure reason
+     */
+    public RelaxationSpotResult acquireRelaxationSpot(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.get(visitId);
+        if (visit == null)
+        {
+            return new RelaxationSpotResult(ResortOperationResult.VISIT_NOT_FOUND, Optional.empty());
+        }
+        if (visit.getRelaxationSpot() != null)
+        {
+            return new RelaxationSpotResult(ResortOperationResult.SUCCESS, Optional.of(visit.getRelaxationSpot()));
+        }
+        initTagPositions();
+        Set<BlockPos> occupied = new HashSet<BlockPos>();
+        for (ExternalResortVisit otherVisit : externalVisits.values())
+        {
+            if (otherVisit.getRelaxationSpot() != null)
+            {
+                occupied.add(otherVisit.getRelaxationSpot());
+            }
+        }
+        for (BlockPos position : sitPositions)
+        {
+            if (!occupied.contains(position))
+            {
+                visit.setRelaxationSpot(position);
+                markGuestListDirty();
+                return new RelaxationSpotResult(ResortOperationResult.SUCCESS, Optional.of(position));
+            }
+        }
+        return new RelaxationSpotResult(ResortOperationResult.NO_RELAXATION_SPOT, Optional.empty());
+    }
+
+    /**
+     * Releases a visit's relaxation spot without changing its visit state.
+     *
+     * @param visitId visit ID
+     * @return operation outcome
+     */
+    public ResortOperationResult releaseRelaxationSpot(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.get(visitId);
+        if (visit == null)
+        {
+            return ResortOperationResult.VISIT_NOT_FOUND;
+        }
+        visit.setRelaxationSpot(null);
+        markGuestListDirty();
+        return ResortOperationResult.SUCCESS;
+    }
+
+    /**
+     * Explicitly checks in a logical visitor or a physical visitor near its assigned relaxation spot.
+     *
+     * @param visitId visit ID
+     * @return operation outcome
+     */
+    @SuppressWarnings("null")
+    public ResortOperationResult checkInExternalVisitor(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.get(visitId);
+        if (visit == null)
+        {
+            return ResortOperationResult.VISIT_NOT_FOUND;
+        }
+
+        if (visit.getState() != ResortVisitState.RESERVED)
+        {
+            return ResortOperationResult.INVALID_STATE;
+        }
+
+        if (visit.getEntityId().isPresent())
+        {
+            Optional<LivingEntity> entity = resolveExternalEntity(visit);
+            if (entity.isEmpty())
+            {
+                return ResortOperationResult.ENTITY_UNAVAILABLE;
+            }
+            if (entity.get().level() != getColony().getWorld())
+            {
+                return ResortOperationResult.WRONG_DIMENSION;
+            }
+            if (visit.getRelaxationSpot() == null
+                || entity.get().blockPosition().distManhattan(visit.getRelaxationSpot()) > CHECK_IN_DISTANCE)
+            {
+                return ResortOperationResult.TOO_FAR_AWAY;
+            }
+        }
+        visit.setState(ResortVisitState.CHECKED_IN);
+        markGuestListDirty();
+        return ResortOperationResult.SUCCESS;
+    }
+
+    /**
+     * Cancels an unfinished external visit.
+     *
+     * @param visitId visit ID
+     * @return operation outcome
+     */
+    public ResortOperationResult cancelExternalVisit(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.remove(visitId);
+        if (visit == null)
+        {
+            return ResortOperationResult.VISIT_NOT_FOUND;
+        }
+
+        ResortVisitorRegistry.get(visit.getProviderId()).ifPresent(provider -> {
+            try
+            {
+                provider.onCancelled(createContext(visit));
+            }
+            catch (RuntimeException exception)
+            {
+                LOGGER.error("Resort provider {} failed while cancelling visit {}.", visit.getProviderId(), visitId, exception);
+            }
+        });
+
+        visit.setState(ResortVisitState.CANCELLED);
+        markGuestListDirty();
+        return ResortOperationResult.SUCCESS;
+    }
+
+    /**
+     * Summons a loaded physical visitor to this resort in the same dimension.
+     *
+     * @param visitId visit ID
+     * @return operation outcome
+     */
+    public ResortOperationResult summonExternalVisitor(final UUID visitId)
+    {
+        ExternalResortVisit visit = externalVisits.get(visitId);
+        if (visit == null)
+        {
+            return ResortOperationResult.VISIT_NOT_FOUND;
+        }
+        
+        if (visit.getEntityId().isEmpty())
+        {
+            return ResortOperationResult.NOT_PHYSICAL;
+        }
+
+        Optional<IResortVisitorProvider> provider = ResortVisitorRegistry.get(visit.getProviderId());
+        if (provider.isEmpty())
+        {
+            return ResortOperationResult.PROVIDER_UNAVAILABLE;
+        }
+
+        @SuppressWarnings("null")
+        Optional<LivingEntity> entity = provider.get().resolveEntity(
+            (ServerLevel) getColony().getWorld(), visit.getEntityId().get(), createContext(visit));
+        if (entity.isEmpty())
+        {
+            return ResortOperationResult.ENTITY_UNAVAILABLE;
+        }
+
+        if (entity.get().level() != getColony().getWorld())
+        {
+            return ResortOperationResult.WRONG_DIMENSION;
+        }
+
+        Optional<BlockPos> target = PetHelper.findNearbyValidSpawn(entity.get(), getPosition(), 3);
+        if (target.isEmpty())
+        {
+            return ResortOperationResult.FAILED;
+        }
+
+        BlockPos position = target.get();
+        entity.get().teleportTo(position.getX() + 0.5D, position.getY(), position.getZ() + 0.5D);
+        return ResortOperationResult.SUCCESS;
+    }
+
+    ExternalResortVisit getExternalVisitReadyForService()
+    {
+        for (ExternalResortVisit visit : externalVisits.values())
+        {
+            if (visit.getState() == ResortVisitState.CHECKED_IN || visit.getState() == ResortVisitState.PENDING)
+            {
+                return visit;
+            }
+        }
+        return null;
+    }
+
+    ResortVisitContext createContext(final ExternalResortVisit visit)
+    {
+        return new ResortVisitContext(visit.getVisitId(), (ServerLevel) getColony().getWorld(), getPosition(), visit.getProviderData());
+    }
+
+    @SuppressWarnings("null")
+    Optional<LivingEntity> resolveExternalEntity(final ExternalResortVisit visit)
+    {
+        Optional<IResortVisitorProvider> provider = ResortVisitorRegistry.get(visit.getProviderId());
+        if (provider.isEmpty() || visit.getEntityId().isEmpty())
+        {
+            return Optional.empty();
+        }
+        return provider.get().resolveEntity((ServerLevel) getColony().getWorld(), visit.getEntityId().get(), createContext(visit));
+    }
+
+    void completeExternalVisit(final ExternalResortVisit visit)
+    {
+        externalVisits.remove(visit.getVisitId());
+        visit.setState(ResortVisitState.COMPLETED);
+        markGuestListDirty();
+    }
+
+    /**
+     * Returns the next outstanding external demand that Guest Services should acquire.
+     *
+     * @return copied demand stack with the remaining quantity, or an empty stack when no checked-in visit needs an item
+     */
+    public ItemStack getNextExternalDemand()
+    {
+        ExternalResortVisit visit = getExternalVisitReadyForService();
+        if (visit == null)
+        {
+            return ItemStack.EMPTY;
+        }
+        for (int i = 0; i < visit.getDemands().size(); i++)
+        {
+            ItemStack demand = visit.getDemands().get(i);
+            int remaining = demand.getCount() - visit.getDelivered(i);
+            if (remaining > 0)
+            {
+                ItemStack result = demand.copy();
+                result.setCount(remaining);
+                return result;
+            }
+        }
+        satisfyExternalVisit(visit);
+        return ItemStack.EMPTY;
+    }
+
+    /**
+     * Creates client-safe snapshots of external visitors for the guest-list module.
+     *
+     * @return immutable external guest snapshots
+     */
+    public List<ExternalResortGuestView> getExternalGuestViews()
+    {
+        List<ExternalResortGuestView> result = new java.util.ArrayList<ExternalResortGuestView>();
+        for (ExternalResortVisit visit : externalVisits.values())
+        {
+            result.add(new ExternalResortGuestView(visit.getVisitId(), visit.getDisplayName(), visit.getState(),
+                createRemainingDemands(visit), visit.getEntityId().isPresent()));
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * Extracts and supplies as much of the next demand as the worker currently carries. Provider ownership begins only after its
+     * callback returns normally; failed handoffs are returned to resort inventory or dropped safely.
+     *
+     * @param workerInventory Guest Services inventory
+     * @return true when an item was delivered or an empty-demand visit was completed
+     */
+    @SuppressWarnings("null")
+    public boolean deliverNextExternalDemand(final IItemHandler workerInventory)
+    {
+        ExternalResortVisit visit = getExternalVisitReadyForService();
+        if (visit == null)
+        {
+            return false;
+        }
+        if (visit.isSatisfied())
+        {
+            satisfyExternalVisit(visit);
+            return true;
+        }
+        Optional<IResortVisitorProvider> provider = ResortVisitorRegistry.get(visit.getProviderId());
+        if (provider.isEmpty())
+        {
+            visit.setState(ResortVisitState.PROVIDER_ERROR);
+            markGuestListDirty();
+            return false;
+        }
+        for (int demandIndex = 0; demandIndex < visit.getDemands().size(); demandIndex++)
+        {
+            ItemStack demand = visit.getDemands().get(demandIndex);
+            int remaining = demand.getCount() - visit.getDelivered(demandIndex);
+            if (remaining <= 0)
+            {
+                continue;
+            }
+            for (int slot = 0; slot < workerInventory.getSlots(); slot++)
+            {
+                ItemStack candidate = workerInventory.getStackInSlot(slot);
+
+                if (candidate == null) continue;
+
+                if (!ItemStack.isSameItemSameComponents(candidate, demand))
+                {
+                    continue;
+                }
+                ItemStack supplied = workerInventory.extractItem(slot, Math.min(remaining, candidate.getCount()), false);
+                if (supplied.isEmpty())
+                {
+                    return false;
+                }
+                try
+                {
+                    provider.get().onDemandSupplied(new DemandSuppliedContext(createContext(visit), demandIndex, supplied.copy()));
+                    visit.addDelivered(demandIndex, supplied.getCount());
+                    if (visit.isSatisfied())
+                    {
+                        satisfyExternalVisit(visit);
+                    }
+                    else
+                    {
+                        visit.setState(ResortVisitState.PENDING);
+                        markGuestListDirty();
+                    }
+                    return true;
+                }
+                catch (RuntimeException exception)
+                {
+                    LOGGER.error("Resort provider {} rejected demand {} for visit {}.", visit.getProviderId(), demandIndex,
+                        visit.getVisitId(), exception);
+                    ItemStack remainder = ItemHandlerHelper.insertItemStacked(workerInventory, supplied, false);
+                    remainder = ItemHandlerHelper.insertItemStacked(getItemHandlerCap(), remainder, false);
+                    if (!remainder.isEmpty())
+                    {
+                        Containers.dropItemStack(getColony().getWorld(), getPosition().getX(), getPosition().getY(),
+                            getPosition().getZ(), remainder);
+                    }
+                    visit.setState(ResortVisitState.PROVIDER_ERROR);
+                    markGuestListDirty();
+                    return false;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    private void satisfyExternalVisit(final ExternalResortVisit visit)
+    {
+        Optional<IResortVisitorProvider> provider = ResortVisitorRegistry.get(visit.getProviderId());
+        if (provider.isEmpty())
+        {
+            visit.setState(ResortVisitState.PROVIDER_ERROR);
+            markGuestListDirty();
+            return;
+        }
+        visit.setState(ResortVisitState.SATISFYING);
+        try
+        {
+            provider.get().onSatisfied(createContext(visit));
+        }
+        catch (RuntimeException exception)
+        {
+            LOGGER.error("Resort provider {} failed to satisfy visit {}.", visit.getProviderId(), visit.getVisitId(), exception);
+            visit.setState(ResortVisitState.PROVIDER_ERROR);
+            markGuestListDirty();
+            return;
+        }
+        StatsUtil.trackStat(this, VACATIONS_COMPLETED, 1);
+        AdvancementUtils.TriggerAdvancementPlayersForColony(getColony(), player -> {
+            if (player != null)
+            {
+                MCTPAdvancementTriggers.COMPLETE_VACATION.get().trigger(player);
+            }
+        });
+        int incomeGenerated = MCTPConfig.vacationIncome.get() * MCTPConfig.tradeCoinValue.get();
+        getColony().getStatisticsManager().incrementBy(EconomicConstants.CURRENT_BALANCE, incomeGenerated, getColony().getDay());
+        completeExternalVisit(visit);
+    }
+
+    private void validateExternalVisitors()
+    {
+        for (ExternalResortVisit visit : externalVisits.values())
+        {
+            boolean activelyServiceable = visit.getState() == ResortVisitState.CHECKED_IN
+                || visit.getState() == ResortVisitState.PENDING;
+            if (visit.getEntityId().isEmpty() || !activelyServiceable)
+            {
+                continue;
+            }
+
+            Optional<LivingEntity> entity = resolveExternalEntity(visit);
+            CheckInLostReason reason = null;
+            if (entity.isEmpty())
+            {
+                reason = CheckInLostReason.ENTITY_UNAVAILABLE;
+            }
+            else if (entity.get().level() != getColony().getWorld())
+            {
+                reason = CheckInLostReason.WRONG_DIMENSION;
+            }
+
+            if (reason == null)
+            {
+                continue;
+            }
+
+            BlockPos previousRelaxationSpot = visit.getRelaxationSpot();
+            visit.setState(ResortVisitState.RESERVED);
+            visit.setRelaxationSpot(null);
+            markGuestListDirty();
+            notifyCheckInLost(visit, reason, previousRelaxationSpot);
+        }
+    }
+
+    private List<ItemStack> createRemainingDemands(final ExternalResortVisit visit)
+    {
+        List<ItemStack> remainingDemands = new java.util.ArrayList<ItemStack>();
+        for (int i = 0; i < visit.getDemands().size(); i++)
+        {
+            int remaining = visit.getDemands().get(i).getCount() - visit.getDelivered(i);
+            if (remaining > 0)
+            {
+                ItemStack demand = visit.getDemands().get(i).copy();
+                demand.setCount(remaining);
+                remainingDemands.add(demand);
+            }
+        }
+        return List.copyOf(remainingDemands);
+    }
+
+    private void notifyCheckInLost(
+        final ExternalResortVisit visit,
+        final CheckInLostReason reason,
+        final BlockPos previousRelaxationSpot)
+    {
+        Optional<IResortVisitorProvider> provider = ResortVisitorRegistry.get(visit.getProviderId());
+        if (provider.isEmpty())
+        {
+            return;
+        }
+        try
+        {
+            provider.get().onCheckInLost(new CheckInLostContext(
+                createContext(visit),
+                reason,
+                Optional.ofNullable(previousRelaxationSpot)));
+        }
+        catch (RuntimeException exception)
+        {
+            LOGGER.error("Resort provider {} failed while handling lost check-in for visit {}.",
+                visit.getProviderId(), visit.getVisitId(), exception);
+        }
+    }
+
+    private boolean hasExternalVisitor(final net.minecraft.resources.ResourceLocation providerId, final String visitorKey)
+    {
+        for (ExternalResortVisit visit : externalVisits.values())
+        {
+            if (visit.getProviderId().equals(providerId) && visit.getVisitorKey().equals(visitorKey))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void cancelAllExternalVisits()
+    {
+        List<UUID> visitIds = new java.util.ArrayList<UUID>(externalVisits.keySet());
+        for (UUID visitId : visitIds)
+        {
+            cancelExternalVisit(visitId);
+        }
+    }
+
+    private void markGuestListDirty()
+    {
+        ResortGuestListModule module = getModule(ResortGuestListModule.class);
+        if (module != null)
+        {
+            module.markDirty();
+        }
+        markDirty();
+    }
+
+    /**
      * Returns a list of all guests currently checked in to this resort.
      * 
      * @return a list of all guests currently checked in to this resort.
@@ -472,6 +1074,7 @@ public class BuildingResort extends AbstractBuilding
         }
 
         this.guests.clear();
+        cancelAllExternalVisits();
     }
 
     /**

@@ -1,12 +1,15 @@
 package com.deathfrog.mctradepost.core.colony.buildings.modules;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.deathfrog.mctradepost.api.trade.TradeTransportMode;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
 
 import net.minecraft.core.BlockPos;
@@ -29,5 +32,20 @@ class ExportDataShipmentContextTest
 
         assertEquals(List.of(TradeTransportMode.RAIL, TradeTransportMode.NETHER_PORTAL,
             TradeTransportMode.WATER), ExportData.transportModesForRoute(route));
+    }
+
+    @SuppressWarnings("null")
+    @Test
+    void resettingTransactionClearsPersistedSettlementWait()
+    {
+        ExportData shipment = new ExportData(null,
+            new StationData(Level.OVERWORLD, -1, new BlockPos(8, 64, 8)),
+            null, 0, false);
+
+        shipment.setSettlementPending(true);
+
+        assertTrue(shipment.isSettlementPending());
+        shipment.resetTransactionState();
+        assertFalse(shipment.isSettlementPending());
     }
 }

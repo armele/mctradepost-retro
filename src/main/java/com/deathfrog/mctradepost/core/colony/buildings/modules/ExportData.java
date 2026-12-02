@@ -109,6 +109,7 @@ public class ExportData
     private boolean paymentReserved;
     private boolean shipmentAccepted;
     private boolean paymentSettled;
+    private boolean settlementPending;
     private boolean cancellationPending;
     private boolean legacyPaymentDebited;
     private IToken<?> requestToken = null;
@@ -187,6 +188,7 @@ public class ExportData
         this.paymentReserved = false;
         this.shipmentAccepted = false;
         this.paymentSettled = false;
+        this.settlementPending = false;
         this.cancellationPending = false;
         this.reverse = reverse;
         this.returnShipmentState = reverse ? ReturnShipmentState.READY : null;
@@ -514,6 +516,22 @@ public class ExportData
         this.paymentSettled = paymentSettled;
     }
 
+    /** @return whether physical travel finished while endpoint settlement remains incomplete */
+    public boolean isSettlementPending()
+    {
+        return settlementPending;
+    }
+
+    /**
+     * Records whether physical travel finished while endpoint settlement remains incomplete.
+     *
+     * @param settlementPending whether settlement is waiting for endpoint availability
+     */
+    public void setSettlementPending(boolean settlementPending)
+    {
+        this.settlementPending = settlementPending;
+    }
+
     /** @return whether an offline adapter cancellation is awaiting payment release */
     public boolean isCancellationPending()
     {
@@ -545,6 +563,7 @@ public class ExportData
         paymentReserved = false;
         shipmentAccepted = false;
         paymentSettled = false;
+        settlementPending = false;
         transactionId = UUID.randomUUID();
     }
 

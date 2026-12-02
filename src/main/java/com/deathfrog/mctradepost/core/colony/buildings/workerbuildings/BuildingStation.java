@@ -1284,10 +1284,9 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             {
                 TraceUtils.dynamicTrace(TRACE_STATION,
                     () -> LOGGER.info("Shipment {} is waiting for its destination endpoint to register.", exportData.getShipmentId()));
-                if (exports != null)
-                {
-                    exports.deferCancellation(exportData);
-                }
+                exportData.setSettlementPending(true);
+                exportData.discardCart();
+                markTradesDirty();
                 return;
             }
 
@@ -1435,6 +1434,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Resetting export."));
 
+        exportData.setSettlementPending(false);
         exportData.setShipDistance(-1);
         exportData.resetTransactionState();
         if (!shouldAttemptConnection(exportData.getDestinationStationData()))
@@ -1506,6 +1506,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             shipment.setSellerPaymentNotified(true);
             onShipmentDelivered(endpointShipment);
             shipment.setShipmentCountdown(0);
+            shipment.setSettlementPending(false);
             shipment.setShipDistance(-1);
             shipment.discardCart();
             markTradesDirty();

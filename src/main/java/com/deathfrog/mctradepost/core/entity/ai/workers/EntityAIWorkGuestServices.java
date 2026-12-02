@@ -279,6 +279,7 @@ public class EntityAIWorkGuestServices extends AbstractEntityAIInteract<JobGuest
      * it will go into a DECIDE state and evaluate each guest in the list to see what to do with them.
      * @return the next state to go to.
      */
+    @SuppressWarnings("null")
     private IAIState decide()
     {
         if (!walkToBuilding())
@@ -287,6 +288,41 @@ public class EntityAIWorkGuestServices extends AbstractEntityAIInteract<JobGuest
         }
 
         final BuildingResort resort = building;
+
+        ItemStack externalDemand = resort.getNextExternalDemand();
+        if (!externalDemand.isEmpty())
+        {
+            java.util.function.Predicate<ItemStack> matcher = stack -> ItemStack.isSameItemSameComponents(stack, externalDemand);
+            if (InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), matcher) > 0)
+            {
+                resort.deliverNextExternalDemand(worker.getInventoryCitizen());
+                return DECIDE;
+            }
+
+            if (InventoryUtils.getCountFromBuilding(building, matcher) > 0)
+            {
+                needsCurrently = new Tuple<>(matcher, externalDemand.getCount());
+                return GATHERING_REQUIRED_MATERIALS;
+            }
+
+            final ImmutableList<IRequest<? extends Stack>> externalRequests =
+                building.getOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(Stack.class));
+            boolean alreadyRequested = false;
+
+            for (IRequest<? extends Stack> request : externalRequests)
+            {
+                if (ItemStack.isSameItemSameComponents(request.getRequest().getStack(), externalDemand))
+                {
+                    alreadyRequested = true;
+                    break;
+                }
+            }
+
+            if (!alreadyRequested)
+            {
+                worker.getCitizenData().createRequestAsync(new Stack(externalDemand.copy(), REQUEST_COUNT, 2));
+            }
+        }
 
         // Assume guests already on the guest list are not at the resort, unless we find them there in the next step.
         for (final Vacationer guest : building.getGuests())

@@ -9,6 +9,7 @@ import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.ResortGuestLis
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ResortGuestMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ResortGuestMessage.GuestAction;
 import com.deathfrog.mctradepost.core.entity.ai.workers.minimal.Vacationer;
+import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.ExternalResortGuestView;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneBuilders;
 import com.ldtteam.blockui.controls.AbstractTextBuilder;
@@ -91,7 +92,7 @@ public class WindowGuestListModule extends AbstractModuleWindow<ResortGuestListM
             @Override
             public int getElementCount()
             {
-                return moduleView.getGuests().size();
+                return moduleView.getGuests().size() + moduleView.getExternalGuests().size();
             }
 
             /**
@@ -110,29 +111,36 @@ public class WindowGuestListModule extends AbstractModuleWindow<ResortGuestListM
                     return;
                 }
 
-                Vacationer guest = moduleView.getGuests().get(index);
-
                 final Text name = rowPane.findPaneOfTypeByID(LABEL_NAME, Text.class);
+                List<ItemStorage> items = new java.util.ArrayList<ItemStorage>();
+                String stateText;
 
-                ICitizenDataView citizen = moduleView.getColony().getCitizen(guest.getCivilianId());
-
-                if (citizen != null)
+                if (index < moduleView.getGuests().size())
                 {
-                    name.setText(Component.literal(citizen.getName() + ""));
+                    Vacationer guest = moduleView.getGuests().get(index);
+                    ICitizenDataView citizen = moduleView.getColony().getCitizen(guest.getCivilianId());
+                    name.setText(citizen == null ? Component.literal("Unknown") : Component.literal(citizen.getName() + ""));
+                    items.addAll(guest.getRemedyItems());
+                    stateText = guest.getState().toString();
                 }
                 else
                 {
-                    name.setText(Component.literal("Unknown"));
+                    ExternalResortGuestView guest = moduleView.getExternalGuests().get(index - moduleView.getGuests().size());
+                    name.setText(guest.displayName());
+                    for (net.minecraft.world.item.ItemStack demand : guest.demands())
+                    {
+                        items.add(new ItemStorage(demand));
+                    }
+                    stateText = guest.state().toString();
                 }
 
                 final ButtonImage summonGuestButton = rowPane.findPaneOfTypeByID(BUTTON_SUMMONGUEST, ButtonImage.class);
                 PaneBuilders.tooltipBuilder().hoverPane(summonGuestButton).build().setText(Component.translatable("com.minecolonies.coremod.gui.guestlist.summon"));
 
                 final AbstractTextBuilder.TooltipBuilder statusTipBuilder = PaneBuilders.tooltipBuilder().hoverPane(name);
-                statusTipBuilder.append(Component.literal(guest.getState().toString() + ""));
+                statusTipBuilder.append(Component.literal(stateText + ""));
                 statusTipBuilder.build();
 
-                List<ItemStorage> items = guest.getRemedyItems();
                 for (ItemStorage item : items)
                 {
                     final ItemIcon itemIcon = rowPane.findPaneOfTypeByID(LABEL_ITEMBASE + items.indexOf(item), ItemIcon.class);
@@ -150,13 +158,31 @@ public class WindowGuestListModule extends AbstractModuleWindow<ResortGuestListM
     private void summonGuest(@NotNull final Button button)
     {
         final int row = guestList.getListElementIndexByPane(button);
-        if (row < 0 || row >= moduleView.getGuests().size())
+        if (row < 0 || row >= moduleView.getGuests().size() + moduleView.getExternalGuests().size())
         {
             return;
         }
 
-        Vacationer guest = moduleView.getGuests().get(row);
-        ResortGuestMessage guestMessage = new ResortGuestMessage(buildingView, GuestAction.SUMMON, guest.getCivilianId());
+        ResortGuestMessage guestMessage;
+        if (row < moduleView.getGuests().size())
+        {
+            Vacationer guest = moduleView.getGuests().get(row);
+            guestMessage = new ResortGuestMessage(buildingView, GuestAction.SUMMON, guest.getCivilianId());
+        }
+        else
+        {
+            int externalIndex = row - moduleView.getGuests().size();
+            if (externalIndex < 0 || externalIndex >= moduleView.getExternalGuests().size())
+            {
+                return;
+            }
+            ExternalResortGuestView guest = moduleView.getExternalGuests().get(externalIndex);
+            if (!guest.physical())
+            {
+                return;
+            }
+            guestMessage = new ResortGuestMessage(buildingView, GuestAction.SUMMON, guest.visitId());
+        }
         guestMessage.sendToServer();
     }
 

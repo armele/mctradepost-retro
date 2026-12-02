@@ -827,6 +827,13 @@
     "com.minecolonies.coremod.gui.guestlist.summon" : "Summon guest back to resort.",
     "com.minecolonies.coremod.gui.guestlist.summoned" : "Your guest has been summoned back to the resort!",
     "com.minecolonies.coremod.gui.guestlist.summonfailed" : "No safe place was found near the resort for your guest.",
+    "com.minecolonies.coremod.gui.guestlist.summon.visitnotfound" : "This guest's resort visit is no longer available.",
+    "com.minecolonies.coremod.gui.guestlist.summon.invalidstate" : "This guest cannot be summoned at this point in their vacation.",
+    "com.minecolonies.coremod.gui.guestlist.summon.entityunavailable" : "This guest is not currently available or loaded.",
+    "com.minecolonies.coremod.gui.guestlist.summon.wrongdimension" : "This guest is in another dimension and cannot be summoned.",
+    "com.minecolonies.coremod.gui.guestlist.summon.notphysical" : "This guest is not a physical visitor and cannot be summoned.",
+    "com.minecolonies.coremod.gui.guestlist.summon.providerunavailable" : "The guest's originating mod is unavailable, so the guest cannot be summoned.",
+    "com.minecolonies.coremod.gui.guestlist.summon.genericfailure" : "The guest could not be summoned.",
     "com.minecolonies.coremod.gui.guestlist.noperms" : "You don't have permission in this resort.",
 
     "entity.mctradepost.pet_wolf": "Pet Wolf",
