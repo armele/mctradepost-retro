@@ -104,7 +104,7 @@ public class BuildingResort extends AbstractBuilding
     /**
      * Current sitting index
      */
-    private int lastSitting = 0;
+    private int lastSitting = -1;
 
     // Keep a map of who the resort has "advertized" to (who has had the
     // EntityAIBurnoutTask added to their AI)
@@ -459,12 +459,24 @@ public class BuildingResort extends AbstractBuilding
     }
 
     /**
-     * Gets the next sitting position to use for eating, just keeps iterating the aviable positions, so we do not have to keep track of
-     * who is where.
+     * Gets the next sitting position to use for eating. Positions are selected in round-robin order using the same cursor as external
+     * Resort visitors.
      *
      * @return eating position to sit at
      */
     public BlockPos getNextSittingPosition()
+    {
+        return getNextSittingPosition(Set.of());
+    }
+
+    /**
+     * Gets the next sitting position that is not excluded, advancing the shared round-robin cursor only when a position is selected.
+     *
+     * @param excludedPositions positions that cannot currently be assigned
+     * @return the next eligible sitting position, or {@code null} when no eligible position exists
+     */
+    @Nullable
+    private BlockPos getNextSittingPosition(final Set<BlockPos> excludedPositions)
     {
         initTagPositions();
 
@@ -474,14 +486,18 @@ public class BuildingResort extends AbstractBuilding
             return null;
         }
 
-        lastSitting++;
-
-        if (lastSitting >= sitPositions.size())
+        for (int offset = 1; offset <= sitPositions.size(); offset++)
         {
-            lastSitting = 0;
+            int candidateIndex = Math.floorMod(lastSitting + offset, sitPositions.size());
+            BlockPos candidate = sitPositions.get(candidateIndex);
+            if (!excludedPositions.contains(candidate))
+            {
+                lastSitting = candidateIndex;
+                return candidate;
+            }
         }
 
-        return sitPositions.get(lastSitting);
+        return null;
     }
 
     /**
@@ -565,7 +581,6 @@ public class BuildingResort extends AbstractBuilding
         {
             return new RelaxationSpotResult(ResortOperationResult.SUCCESS, Optional.of(visit.getRelaxationSpot()));
         }
-        initTagPositions();
         Set<BlockPos> occupied = new HashSet<BlockPos>();
         for (ExternalResortVisit otherVisit : externalVisits.values())
         {
@@ -574,14 +589,12 @@ public class BuildingResort extends AbstractBuilding
                 occupied.add(otherVisit.getRelaxationSpot());
             }
         }
-        for (BlockPos position : sitPositions)
+        BlockPos position = getNextSittingPosition(occupied);
+        if (position != null)
         {
-            if (!occupied.contains(position))
-            {
-                visit.setRelaxationSpot(position);
-                markGuestListDirty();
-                return new RelaxationSpotResult(ResortOperationResult.SUCCESS, Optional.of(position));
-            }
+            visit.setRelaxationSpot(position);
+            markGuestListDirty();
+            return new RelaxationSpotResult(ResortOperationResult.SUCCESS, Optional.of(position));
         }
         return new RelaxationSpotResult(ResortOperationResult.NO_RELAXATION_SPOT, Optional.empty());
     }
@@ -722,6 +735,15 @@ public class BuildingResort extends AbstractBuilding
 
         BlockPos position = target.get();
         entity.get().teleportTo(position.getX() + 0.5D, position.getY(), position.getZ() + 0.5D);
+        try
+        {
+            provider.get().onSummoned(createContext(visit));
+        }
+        catch (RuntimeException exception)
+        {
+            LOGGER.error("Resort provider {} failed while handling summon for visit {}.",
+                visit.getProviderId(), visit.getVisitId(), exception);
+        }
         return ResortOperationResult.SUCCESS;
     }
 

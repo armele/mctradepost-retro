@@ -77,6 +77,8 @@ cancelled explicitly. Do not probe visit state by calling mutating operations su
 - `onCancelled` releases provider behavior when an unfinished visit is removed.
 - `onCheckInLost` is called once after an actively serviceable physical visit loses its entity or resolves in another dimension. The
   default implementation does nothing, preserving compatibility for existing providers.
+- `onSummoned` is called after a physical visitor has been teleported successfully to a safe position near the Resort. The default
+  implementation does nothing, preserving compatibility for existing providers.
 
 Callbacks must not retain mutable callback arguments. `onSatisfied` should be idempotent using `visitId`: a crash can occur after an
 external side effect but before the Resort save completes.
@@ -130,7 +132,8 @@ or Resort chunks. If the Resort itself unloads, its processing pauses; the provi
 active.
 
 `ResortApi.summon` only supports a physical visitor resolved in the Resort's current dimension. It chooses a safe position near the hut;
-cross-dimensional summoning is unsupported. Logical visitors cannot be summoned.
+cross-dimensional summoning is unsupported. Logical visitors cannot be summoned. After the teleport succeeds, `onSummoned` receives the
+visit context. If that callback throws, the failure is logged and the summon still returns `SUCCESS` because the visitor has already moved.
 
 ## Completion and cancellation
 
@@ -150,4 +153,5 @@ income, and removes the visit. Closing, destroying, or leaving a Resort without 
 - Remove the provider mod temporarily and verify its NBT remains safe.
 - Close the Resort and verify provider behavior is released.
 - Verify same-dimension summon and cross-dimension rejection.
+- Verify `onSummoned` fires after a successful teleport and callback failure does not report a failed summon.
 - Make `onSatisfied` safe for a repeated visit UUID.

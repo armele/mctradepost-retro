@@ -59,4 +59,15 @@ public interface IResortVisitorProvider
     default void onCheckInLost(final CheckInLostContext context)
     {
     }
+
+    /**
+     * Notifies the provider after a physical visitor has been summoned to a safe position near the Resort.
+     *
+     * <p>This default implementation preserves compatibility for providers that do not need to react to summoning.</p>
+     *
+     * @param context immutable visit context
+     */
+    default void onSummoned(final ResortVisitContext context)
+    {
+    }
 }
