@@ -1,5 +1,6 @@
 package com.deathfrog.mctradepost.api.trade;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
@@ -10,6 +11,8 @@ import com.minecolonies.api.colony.IColonyManager;
 
 import net.minecraft.core.GlobalPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 /** Server-thread registry of live adapter-provided trade endpoints. */
@@ -40,7 +43,13 @@ public final class TradeEndpointRegistry
         {
             return TradeEndpointRegistrationResult.NATIVE_ENDPOINT_CONFLICT;
         }
-        return STATE.register(endpoint);
+        TradeEndpointRegistrationResult result = STATE.register(endpoint);
+        if (result == TradeEndpointRegistrationResult.REGISTERED
+            || result == TradeEndpointRegistrationResult.ALREADY_REGISTERED)
+        {
+            TradeEndpointCatalog.get(ServerLifecycleHooks.getCurrentServer()).put(endpoint.getTradeEndpointDescriptor());
+        }
+        return result;
     }
 
     /**
@@ -79,7 +88,12 @@ public final class TradeEndpointRegistry
         {
             return false;
         }
-        return STATE.unregister(endpoint);
+        boolean unregistered = STATE.unregister(endpoint);
+        if (unregistered)
+        {
+            TradeEndpointCatalog.get(ServerLifecycleHooks.getCurrentServer()).remove(endpoint.getTradeEndpointIdentity());
+        }
+        return unregistered;
     }
 
     /**
@@ -96,7 +110,7 @@ public final class TradeEndpointRegistry
     }
 
     /**
-     * Returns a stable snapshot of currently loaded endpoint identities for route discovery.
+     * Returns a stable snapshot of durably known endpoint identities for route discovery.
      *
      * @return registered adapter identities; modifying the returned list does not affect the registry
      * @throws IllegalStateException if called off the server thread
@@ -104,7 +118,57 @@ public final class TradeEndpointRegistry
     public static List<GlobalPos> getDiscoverableEndpoints()
     {
         requireServerThread();
-        return STATE.identities();
+        List<GlobalPos> identities = new ArrayList<>();
+        for (TradeEndpointDescriptor descriptor :
+            TradeEndpointCatalog.get(ServerLifecycleHooks.getCurrentServer()).descriptors())
+        {
+            identities.add(descriptor.identity());
+        }
+        return List.copyOf(identities);
+    }
+
+    /**
+     * Returns the durable descriptor for a known endpoint.
+     *
+     * @param identity endpoint identity
+     * @return descriptor, or {@code null} when the endpoint is unknown
+     */
+    public static TradeEndpointDescriptor getDescriptor(GlobalPos identity)
+    {
+        requireServerThread();
+        return TradeEndpointCatalog.get(ServerLifecycleHooks.getCurrentServer()).get(identity);
+    }
+
+    /**
+     * Loads an endpoint identity chunk and removes a catalog entry positively confirmed to have no endpoint block entity.
+     *
+     * @param identity endpoint identity to validate
+     * @return {@code true} when an endpoint block entity remains present
+     */
+    @SuppressWarnings("null")
+    public static boolean validateKnownEndpoint(GlobalPos identity)
+    {
+        requireServerThread();
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        ServerLevel level = server.getLevel(identity.dimension());
+        if (level == null)
+        {
+            return true;
+        }
+        level.getChunkAt(identity.pos());
+        BlockEntity blockEntity = level.getBlockEntity(identity.pos());
+        if (blockEntity instanceof ITradeEndpoint)
+        {
+            return true;
+        }
+        StationData station = StationData.forRegisteredEndpoint(identity);
+        if (!TradeEndpointAttachmentManager.withdraw(station))
+        {
+            return true;
+        }
+        STATE.remove(identity);
+        TradeEndpointCatalog.get(server).remove(identity);
+        return false;
     }
 
     /**

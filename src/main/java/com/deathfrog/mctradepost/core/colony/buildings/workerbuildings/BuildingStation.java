@@ -16,6 +16,8 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointDescriptor;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
@@ -38,6 +40,7 @@ import com.deathfrog.mctradepost.core.colony.requestsystem.IRequestSatisfaction;
 import com.deathfrog.mctradepost.core.colony.requestsystem.resolvers.TrainDeliveryResolver;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.NativeTradeTransactionLedger;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RegisteredEndpointReconciler;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
@@ -264,6 +267,28 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         stations.put(sdata.getDimensionalPosition(), sdata);
         markDirty();
         // LOGGER.info("Adding station to building: {}. There are now {} stations with data recorded.", sdata, stations.size());
+    }
+
+    /**
+     * Reconciles durable external endpoint identities into this station's visible destination list without selecting them or starting
+     * route discovery.
+     *
+     * @return number of newly visible external endpoints
+     */
+    public int reconcileRegisteredEndpoints()
+    {
+        int added = RegisteredEndpointReconciler.reconcile(stations, getColony().getDimension(),
+            TradeEndpointRegistry.getDiscoverableEndpoints());
+        if (added > 0)
+        {
+            markDirty();
+            BuildingStationConnectionModule module = getModule(MCTPBuildingModules.STATION_CONNECTION);
+            if (module != null)
+            {
+                module.markDirty();
+            }
+        }
+        return added;
     }
 
     /**
@@ -553,6 +578,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     public void onColonyTick(@NotNull final IColony colony)
     {
         handleTourists();
+        reconcileRegisteredEndpoints();
         validateStations();
 
         for (IBuildingModule module : this.modules)
@@ -813,12 +839,19 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             buf.writeBoolean(attemptConnection);
             ITradeEndpoint endpoint = station.getValue().getEndpoint();
             Component displayName = endpoint == null ? null : endpoint.getTradeEndpointDisplayName();
+            TradeEndpointDescriptor descriptor = station.getValue().isAdapterEndpoint()
+                ? TradeEndpointRegistry.getDescriptor(station.getValue().getGlobalPosition()) : null;
+            if (displayName == null && descriptor != null)
+            {
+                displayName = Component.literal(descriptor.displayName());
+            }
             if (displayName == null)
             {
                 displayName = Component.literal("Trade endpoint at " + station.getValue().getDimension().location() + " "
                     + station.getValue().getBuildingPosition().toShortString());
             }
             ComponentSerialization.STREAM_CODEC.encode(buf, displayName);
+            buf.writeBoolean(endpoint != null && endpoint.isOpenForTrade());
             List<TradeEndpointImportOffer> offers = endpoint != null && station.getValue().isAdapterEndpoint()
                 ? endpoint.getImportOffers() : List.of();
             buf.writeVarInt(offers.size());

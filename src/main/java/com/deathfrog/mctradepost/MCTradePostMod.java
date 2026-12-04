@@ -252,7 +252,10 @@ import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DiagnosticEndpointTicketManager;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.items.wrapper.InvWrapper;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -2033,6 +2036,28 @@ public class MCTradePostMod
         public static void onServerStarted(ServerStartedEvent event)
         {   
             MCTradePostMod.LOGGER.info("Server started.");
+        }
+
+        /**
+         * Releases expired diagnostic endpoint tickets after each server tick.
+         *
+         * @param event server post-tick event
+         */
+        @SubscribeEvent
+        public static void onServerPostTick(ServerTickEvent.Post event)
+        {
+            DiagnosticEndpointTicketManager.tick(event.getServer());
+        }
+
+        /**
+         * Releases all diagnostic endpoint tickets while server levels are still available.
+         *
+         * @param event server stopping event
+         */
+        @SubscribeEvent
+        public static void onServerStopping(ServerStoppingEvent event)
+        {
+            DiagnosticEndpointTicketManager.clear(event.getServer());
         }
 
         /**

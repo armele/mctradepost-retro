@@ -39,7 +39,6 @@ import com.minecolonies.api.colony.interactionhandling.ChatPriority;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.GlobalPos;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
@@ -829,19 +828,11 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Last checked {} {} ticks ago - not checking yet.",  building.getColony().getID(), tcBuildingPos, lastCheckAge));
         }
 
-        List<GlobalPos> adapterCandidates = TradeEndpointRegistry.getDiscoverableEndpoints();
-        for (GlobalPos identity : adapterCandidates)
+        for (StationData candidate : building.getStations().values())
         {
-            if (identity == null) continue;
-
-            StationData candidate = StationData.forRegisteredEndpoint(identity);
-            if (!candidate.getDimension().equals(building.getColony().getDimension()))
+            if (candidate == null || !candidate.isAdapterEndpoint())
             {
                 continue;
-            }
-            if (!building.hasStationAt(candidate))
-            {
-                building.addStation(candidate);
             }
             if (!building.shouldAttemptConnection(candidate))
             {
@@ -875,6 +866,12 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
         if (localCurrentRemoteStation != null)
         {
+            if (localCurrentRemoteStation.isAdapterEndpoint()
+                && !TradeEndpointRegistry.validateKnownEndpoint(localCurrentRemoteStation.getGlobalPosition()))
+            {
+                currentRemoteStation = null;
+                return AIWorkerState.DECIDE;
+            }
             boolean wasConnected = building.getTrackConnectionResult(localCurrentRemoteStation) != null
                 && building.getTrackConnectionResult(localCurrentRemoteStation).connected;
             if (!building.shouldAttemptConnection(localCurrentRemoteStation))

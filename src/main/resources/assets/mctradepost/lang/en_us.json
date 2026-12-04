@@ -123,6 +123,7 @@
     "mctradepost.route_refresh.noperms": "You do not have permission to refresh station routes.",
     "mctradepost.route_refresh.connection_disabled_tooltip": "Enable route discovery before refreshing this route.",
     "mctradepost.connection_attempt.tooltip": "Attempt to find a trade route to this destination.",
+    "mctradepost.endpoint.closed": "Known - Endpoint closed",
     "mctradepost.route_failure.none": "No route found.",
     "mctradepost.route_failure.stopped": "%s route search stopped near %s.",
     "mctradepost.route_failure.broken": "%s route is broken after %s.",

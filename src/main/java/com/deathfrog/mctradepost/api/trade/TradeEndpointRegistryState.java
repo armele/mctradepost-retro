@@ -36,6 +36,11 @@ final class TradeEndpointRegistryState
         return endpoint != null && endpoints.remove(endpoint.getTradeEndpointIdentity(), endpoint);
     }
 
+    void remove(GlobalPos identity)
+    {
+        endpoints.remove(identity);
+    }
+
     ITradeEndpoint resolve(GlobalPos identity)
     {
         return endpoints.get(identity);

@@ -11,6 +11,7 @@ import com.minecolonies.api.crafting.ItemStorage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 
 /**
  * A live destination that participates in the Trade Post station shipment pipeline.
@@ -20,6 +21,27 @@ import net.minecraft.network.chat.Component;
  */
 public interface ITradeEndpoint
 {
+    /**
+     * Returns durable metadata used to discover this block-backed endpoint while its chunk is unloaded.
+     *
+     * @return immutable persistent endpoint descriptor
+     */
+    default TradeEndpointDescriptor getTradeEndpointDescriptor()
+    {
+        return new TradeEndpointDescriptor(getTradeEndpointIdentity(), getRailStartPosition(),
+            getTradeEndpointDisplayName().getString(), getTradeEndpointType());
+    }
+
+    /**
+     * Returns a stable endpoint implementation type for persistence and diagnostics.
+     *
+     * @return endpoint type identifier
+     */
+    default ResourceLocation getTradeEndpointType()
+    {
+        return TradeEndpointDescriptor.GENERIC_TYPE;
+    }
+
     /**
      * Returns the client-visible endpoint name. This method is called on the server thread.
      *

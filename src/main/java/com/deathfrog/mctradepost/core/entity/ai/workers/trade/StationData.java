@@ -7,6 +7,7 @@ import javax.annotation.Nonnull;
 import com.deathfrog.mctradepost.api.util.BuildingUtil;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointKind;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointDescriptor;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
@@ -239,15 +240,20 @@ public class StationData
      */
     public BlockPos getRailStartPosition()
     {
-        BlockPos railposition = BlockPos.ZERO;
-
         ITradeEndpoint building = getEndpoint();
         if (building != null)
         {
-            railposition = building.getRailStartPosition();
+            return building.getRailStartPosition();
         }
-
-        return railposition;
+        if (isAdapterEndpoint())
+        {
+            TradeEndpointDescriptor descriptor = TradeEndpointRegistry.getDescriptor(getGlobalPosition());
+            if (descriptor != null)
+            {
+                return descriptor.routeAnchor();
+            }
+        }
+        return BlockPos.ZERO;
     }
 
     /**

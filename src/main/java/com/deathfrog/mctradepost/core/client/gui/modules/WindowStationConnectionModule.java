@@ -224,6 +224,10 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
     /** Builds the status label and its ordered, distinct transport-mode and dimension summary. */
     private static Component connectionStatusText(StationView stationView, @Nonnull StationData station, StationData.TrackConnectionStatus status)
     {
+        if (!stationView.isEndpointOpen(station))
+        {
+            return Component.translatable("mctradepost.endpoint.closed");
+        }
         if (status != StationData.TrackConnectionStatus.CONNECTED)
         {
             if (status == StationData.TrackConnectionStatus.UNKNOWN)

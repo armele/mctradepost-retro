@@ -50,6 +50,32 @@ class TradeEndpointRegistryStateTest
     }
 
     @Test
+    void defaultDescriptorCapturesDurableDiscoveryMetadata()
+    {
+        GlobalPos adapterIdentity = identity(new BlockPos(6, 64, 6));
+        TestEndpoint endpoint = new TestEndpoint(adapterIdentity);
+
+        TradeEndpointDescriptor descriptor = endpoint.getTradeEndpointDescriptor();
+
+        assertEquals(adapterIdentity, descriptor.identity());
+        assertEquals(adapterIdentity.pos(), descriptor.routeAnchor());
+        assertEquals(TradeEndpointDescriptor.GENERIC_TYPE, descriptor.endpointType());
+        assertTrue(descriptor.displayName().contains(adapterIdentity.pos().toShortString()));
+    }
+
+    @Test
+    void removesLiveRegistrationByDurableIdentity()
+    {
+        TradeEndpointRegistryState state = new TradeEndpointRegistryState();
+        TestEndpoint endpoint = new TestEndpoint(identity(new BlockPos(8, 64, 8)));
+        state.register(endpoint);
+
+        state.remove(endpoint.getTradeEndpointIdentity());
+
+        assertFalse(state.identities().contains(endpoint.getTradeEndpointIdentity()));
+    }
+
+    @Test
     void destinationOnlyEndpointHasSafeSourceDefaults()
     {
         TestEndpoint endpoint = new TestEndpoint(identity(new BlockPos(7, 64, 7)));
