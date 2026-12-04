@@ -86,6 +86,33 @@ public class ChunkUtil
     }
 
     /**
+     * Adds a region ticket for the chunk containing a block position and ensures that the chunk is loaded.
+     * Unlike {@link #ensureChunkLoadedByTicket(ServerLevel, BlockPos, int, TicketType)}, this method adds the ticket even when the
+     * chunk is already resident. Callers must explicitly release the ticket when it is no longer needed.
+     *
+     * @param level the server level containing the chunk.
+     * @param pos the block position within the chunk.
+     * @param radius the region ticket radius.
+     * @param ticketType the ticket type to add.
+     * @return true if the chunk is loaded after adding the ticket.
+     */
+    public static boolean ensureChunkTicketed(@Nonnull final ServerLevel level,
+        @Nonnull final BlockPos pos,
+        final int radius,
+        @Nonnull final TicketType<ChunkPos> ticketType)
+    {
+        final ChunkPos chunkPos = new ChunkPos(pos);
+        level.getChunkSource().addRegionTicket(ticketType, chunkPos, radius, chunkPos);
+
+        if (!level.hasChunk(chunkPos.x, chunkPos.z))
+        {
+            level.getChunk(chunkPos.x, chunkPos.z, NullnessBridge.assumeNonnull(ChunkStatus.FULL), true);
+        }
+
+        return level.hasChunk(chunkPos.x, chunkPos.z);
+    }
+
+    /**
      * Ensure the chunk containing a block position is loaded, recording newly added tickets when requested.
      *
      * @param level The level to check.

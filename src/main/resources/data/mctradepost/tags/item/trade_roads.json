@@ -24,6 +24,14 @@
     {
       "id": "#via_romana:path_block",
       "required": false
+    },
+    {
+      "id": "reliableroutes:reliableroutes_road",
+      "required": false
+    },
+    {
+      "id": "reliableroutes:dynamic_road",
+      "required": false
     }
   ]
 }

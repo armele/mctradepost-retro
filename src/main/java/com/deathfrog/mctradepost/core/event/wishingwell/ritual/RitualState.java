@@ -1,5 +1,6 @@
 package com.deathfrog.mctradepost.core.event.wishingwell.ritual;
 
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
@@ -7,6 +8,7 @@ import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.item.CoinItem;
 import com.minecolonies.api.crafting.ItemStorage;
 
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -17,9 +19,15 @@ public class RitualState
     {
         UNRECOGNIZED,
         NEEDS_INGREDIENTS,
+        PENDING,
         FAILED,
         COMPLETED
     }
+
+    private ResourceLocation pendingRitualId;
+    private long pendingStartedGameTime;
+    private int pendingAttempts;
+    private final List<ItemStack> escrowedItems = new ArrayList<>();
 
     public List<ItemEntity> baseCoins = null;
     public List<ItemEntity> goldCoins = null;
@@ -28,13 +36,106 @@ public class RitualState
     public long lastUsed = 0L;
 
     /**
+     * Starts a pending ritual and records the items held in escrow.
+     *
+     * @param ritualId the stable identifier of the ritual definition
+     * @param gameTime the server game time at which the ritual became pending
+     * @param items the exact item stacks removed from the world as payment
+     */
+    public void beginPending(ResourceLocation ritualId, long gameTime, List<ItemStack> items)
+    {
+        this.pendingRitualId = ritualId;
+        this.pendingStartedGameTime = gameTime;
+        this.pendingAttempts = 1;
+        this.escrowedItems.clear();
+        for (ItemStack stack : items)
+        {
+            this.escrowedItems.add(stack.copy());
+        }
+    }
+
+    /**
+     * Returns whether this state represents a ritual awaiting later work.
+     *
+     * @return true when a pending ritual identifier is present
+     */
+    public boolean isPending()
+    {
+        return this.pendingRitualId != null;
+    }
+
+    /**
+     * Gets the identifier of the ritual awaiting later work.
+     *
+     * @return the ritual identifier, or null when no ritual is pending
+     */
+    public ResourceLocation getPendingRitualId()
+    {
+        return this.pendingRitualId;
+    }
+
+    /**
+     * Gets the game time at which the pending ritual started.
+     *
+     * @return the starting game time
+     */
+    public long getPendingStartedGameTime()
+    {
+        return this.pendingStartedGameTime;
+    }
+
+    /**
+     * Gets the number of times the pending ritual has been attempted.
+     *
+     * @return the attempt count, including the initial attempt
+     */
+    public int getPendingAttempts()
+    {
+        return this.pendingAttempts;
+    }
+
+    /** Increments the number of attempts made by the pending ritual. */
+    public void incrementPendingAttempts()
+    {
+        this.pendingAttempts++;
+    }
+
+    /**
+     * Gets copies of the item stacks held as payment for the pending ritual.
+     *
+     * @return copied escrowed item stacks
+     */
+    public List<ItemStack> getEscrowedItems()
+    {
+        List<ItemStack> copies = new ArrayList<>();
+        for (ItemStack stack : this.escrowedItems)
+        {
+            copies.add(stack.copy());
+        }
+        return copies;
+    }
+
+    /** Clears pending metadata and its escrow after completion or refund. */
+    public void clearPending()
+    {
+        this.pendingRitualId = null;
+        this.pendingStartedGameTime = 0L;
+        this.pendingAttempts = 0;
+        this.escrowedItems.clear();
+    }
+
+    /**
      * Returns the total number of items in the given list of ItemEntities
      * 
-     * @param list the list of ItemEntities to count
+     * @param list the list of ItemEntities to count, or null when the world entities have not been rebuilt
      * @return the total number of items
      */
     public int entityCount(List<ItemEntity> list)
     {
+        if (list == null)
+        {
+            return 0;
+        }
         int count = 0;
         for (ItemEntity entity : list)
         {

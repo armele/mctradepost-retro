@@ -10,8 +10,10 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.event.wishingwell.WishingWellHandler;
 import com.deathfrog.mctradepost.item.WishGatheringItem;
+import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualState.RitualResult;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
+import com.minecolonies.api.colony.colonyEvents.EventStatus;
 import com.minecolonies.api.colony.colonyEvents.IColonyEvent;
 import com.minecolonies.api.colony.colonyEvents.IColonyRaidEvent;
 import com.minecolonies.api.entity.mobs.AbstractEntityMinecoloniesRaider;
@@ -38,15 +40,16 @@ public class SummonRitualProcessor
      * @param level  the ServerLevel where the ritual is taking place
      * @param pos    the BlockPos of the wishing well structure
      * @param ritual the ritual definition containing the effect details
-     * @return true if the ritual was successfully triggered, false otherwise
+     * @param state  the current state of the ritual, including pending-attempt metadata
+     * @return the outcome of this ritual attempt
      */
-    public static boolean processRitualSummon(@Nonnull ServerLevel level, @Nonnull BlockPos pos, RitualDefinitionHelper ritual, RitualState state)
+    public static RitualResult processRitualSummon(@Nonnull ServerLevel level, @Nonnull BlockPos pos, RitualDefinitionHelper ritual, RitualState state)
     {
         IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
         if (colony == null)
         {
             LOGGER.warn("No colony found at {} where this ritual was attempted: {}", pos, ritual.describe());
-            return false;
+            return RitualResult.FAILED;
         }
 
         BlockPos targetSummonPosition = pos;
@@ -55,9 +58,15 @@ public class SummonRitualProcessor
         if (RAIDER_TAG.equals(ritual.target()))
         {
             targets = gatherRaidTargets(colony);
-            if (targets.size() == 0)
+            if (!hasActiveRaid(colony))
             {
                 LOGGER.warn("No raid event found at {} where this ritual was attempted: {}", pos, ritual.describe());
+                return RitualResult.FAILED;
+            }
+            if (targets.isEmpty())
+            {
+                LOGGER.info("Active raid at {} currently has no loaded raider entities; the ritual will retry.", pos);
+                return RitualResult.PENDING;
             }
         }
         else
@@ -75,7 +84,7 @@ public class SummonRitualProcessor
                     MessageUtils.format("Summoning ritual called with unset target location.")
                         .sendTo(colony)
                         .forAllPlayers();
-                    return false;
+                    return RitualResult.FAILED;
                 }
 
                 targetSummonPosition = gatheringLocation;
@@ -84,8 +93,14 @@ public class SummonRitualProcessor
             targets = gatherSummonTargets(level, targetSummonPosition, ritual);
         }
 
+        int teleportedEntities = 0;
         for (Entity entity : targets)
         {
+            if (!entity.isAlive() || entity.isRemoved() || entity.level() != level)
+            {
+                continue;
+            }
+
             if (entity instanceof AbstractEntityMinecoloniesRaider)
             {
                 // Generate random offset within nearby blocks in X and Z
@@ -95,6 +110,7 @@ public class SummonRitualProcessor
 
                 // Teleport them near the ritual location
                 entity.teleportTo(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
+                teleportedEntities++;
             }
             else    
             {
@@ -104,14 +120,20 @@ public class SummonRitualProcessor
 
                 BlockPos targetPos = targetSummonPosition.offset(offsetX, 1, offsetZ);
                 entity.teleportTo(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5);
+                teleportedEntities++;
             }
         }
 
-        LOGGER.info("Summoning ritual completed at {}, bringing {} entities.", pos, targets.size());
+        if (teleportedEntities == 0 && RAIDER_TAG.equals(ritual.target()))
+        {
+            return RitualResult.PENDING;
+        }
+
+        LOGGER.info("Summoning ritual completed at {}, bringing {} entities.", pos, teleportedEntities);
         
         WishingWellHandler.showRitualEffect(level, pos);
 
-        return true;
+        return RitualResult.COMPLETED;
     }
 
 
@@ -150,19 +172,54 @@ public class SummonRitualProcessor
      */
     protected static List<? extends Entity> gatherRaidTargets(IColony colony)
     {
-        List<? extends Entity> targets = new ArrayList<>();
+        List<Entity> targets = new ArrayList<>();
 
-        // IRaiderManager raidManager = colony.getRaiderManager();
         for (IColonyEvent event : colony.getEventManager().getEvents().values())
         {
-            if (event instanceof IColonyRaidEvent)
+            if (event instanceof IColonyRaidEvent raidEvent && raidEvent.isRaidActive())
             {
-                targets = ((IColonyRaidEvent) event).getEntities();
-                break;
+                targets.addAll(raidEvent.getEntities());
             }
         }
 
         return targets;
+    }
+
+    private static boolean hasActiveRaid(IColony colony)
+    {
+        for (IColonyEvent event : colony.getEventManager().getEvents().values())
+        {
+            if (event instanceof IColonyRaidEvent raidEvent && raidEvent.isRaidActive())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Marks every active raid event on a colony as done. MineColonies performs the event's normal cleanup and removal during its next
+     * colony event tick.
+     *
+     * @param colony the colony whose active raids should be finished
+     * @return the number of raid events marked as done
+     */
+    public static int finishActiveRaids(IColony colony)
+    {
+        int finishedRaids = 0;
+        for (IColonyEvent event : colony.getEventManager().getEvents().values())
+        {
+            if (event instanceof IColonyRaidEvent raidEvent && raidEvent.isRaidActive())
+            {
+                raidEvent.setStatus(EventStatus.DONE);
+                finishedRaids++;
+            }
+        }
+        if (finishedRaids > 0)
+        {
+            colony.markDirty();
+        }
+        return finishedRaids;
     }
 
     /**

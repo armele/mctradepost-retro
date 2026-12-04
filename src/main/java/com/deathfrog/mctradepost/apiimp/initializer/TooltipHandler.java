@@ -1,8 +1,10 @@
 package com.deathfrog.mctradepost.apiimp.initializer;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
+import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -41,6 +43,12 @@ public class TooltipHandler
         else if (stack.is(NullnessBridge.assumeNonnull(MCTradePostMod.blockHutOutpost.get().asItem())))
         {
             event.getToolTip().add(Component.translatable("com.mctradepost.outpost.deprecated.tooltip"));
+        }
+        else if (stack.is(NullnessBridge.assumeNonnull(MCTradePostMod.TRADE_DOCK_ITEM.get())))
+        {
+            event.getToolTip().add(Component.translatable(
+                "item.mctradepost.trade_dock.tooltip",
+                MCTPConfig.maximumWaterRouteDistance.get()).withStyle(ChatFormatting.GRAY));
         }
     }
 }

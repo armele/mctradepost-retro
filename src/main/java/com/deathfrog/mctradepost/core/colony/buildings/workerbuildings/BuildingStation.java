@@ -429,7 +429,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 }
                 TrackConnectionResult adapterResult = getTrackConnectionResult(remoteStation);
                 if (shouldAttemptConnection(remoteStation)
-                    && (adapterResult == null || (adapterResult.connected && !adapterResult.hasUsableRouteData())))
+                    && adapterResult != null && adapterResult.connected && !adapterResult.hasUsableRouteData())
                 {
                     putTrackConnectionResult(remoteStation, TrackRouteConnection.findRoute(this, remoteStation, true));
                     markTradesDirty();

@@ -839,6 +839,14 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             {
                 continue;
             }
+            if (!building.hasStationAt(candidate))
+            {
+                building.addStation(candidate);
+            }
+            if (!building.shouldAttemptConnection(candidate))
+            {
+                continue;
+            }
             TrackConnectionResult adapterResult = building.getTrackConnectionResult(candidate);
             if (adapterResult == null
                 || adapterResult.ageOfCheck(now) > MCTPConfig.trackValidationFrequency.get())
@@ -869,9 +877,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
         {
             boolean wasConnected = building.getTrackConnectionResult(localCurrentRemoteStation) != null
                 && building.getTrackConnectionResult(localCurrentRemoteStation).connected;
-            boolean liveAdapterCandidate = localCurrentRemoteStation.isAdapterEndpoint()
-                && localCurrentRemoteStation.getEndpoint() != null;
-            if (!building.shouldAttemptConnection(localCurrentRemoteStation) && !liveAdapterCandidate)
+            if (!building.shouldAttemptConnection(localCurrentRemoteStation))
             {
                 currentRemoteStation = null;
                 return AIWorkerState.DECIDE;
@@ -916,12 +922,12 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             if (connectionResult.connected)
             {
-                if (localCurrentRemoteStation.isAdapterEndpoint() && !building.hasStationAt(localCurrentRemoteStation))
+                if (localCurrentRemoteStation.isAdapterEndpoint())
                 {
                     ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
                     StationData localStation = new StationData(building);
                     
-                    if (endpoint == null || !endpoint.mayConnect(localStation))
+                    if (endpoint == null || (!wasConnected && !endpoint.mayConnect(localStation)))
                     {
                         connectionResult.setConnected(false);
                         building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
@@ -932,17 +938,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                     }
                     else
                     {
-                        building.addStation(localCurrentRemoteStation);
-                        building.setConnectionAttempt(localCurrentRemoteStation, true);
                         endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.CONNECTED);
-                    }
-                }
-                else if (localCurrentRemoteStation.isAdapterEndpoint())
-                {
-                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
-                    if (endpoint != null)
-                    {
-                        endpoint.onConnectionUpdated(new StationData(building), TradeEndpointConnectionState.CONNECTED);
                     }
                 }
                 if (connectionResult.connected)

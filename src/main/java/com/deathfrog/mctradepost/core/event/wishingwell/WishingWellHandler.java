@@ -24,10 +24,12 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.crafting.ItemStorage;
+import com.minecolonies.api.util.MessageUtils;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -53,6 +55,7 @@ public class WishingWellHandler
     public static final Logger LOGGER = LogUtils.getLogger();
 
     private static final int MAX_WISHINGWELL_COOLDOWN = 100;
+    private static final int MAX_PENDING_ATTEMPTS = 6;
     private static int wishingWellCooldown = MAX_WISHINGWELL_COOLDOWN;
 
     /**
@@ -132,6 +135,17 @@ public class WishingWellHandler
             {
                 continue;
             }
+            if (!level.isLoaded(pos))
+            {
+                continue;
+            }
+
+            RitualState pendingState = rituals.get(pos);
+            if (pendingState != null && pendingState.isPending())
+            {
+                processPendingRitual(level, marketplace, pos, pendingState, rituals);
+                continue;
+            }
 
             AABB wellBox = new AABB(pos).inflate(1.5);
             List<ItemEntity> items = level.getEntitiesOfClass(ItemEntity.class, NullnessBridge.assumeNonnull(wellBox));
@@ -205,6 +219,14 @@ public class WishingWellHandler
 
                         break;
 
+                    case PENDING:
+                        LOGGER.info("Wishing well ritual at {} is pending after attempt {}.", center, state.getPendingAttempts());
+                        MessageUtils.format("ritual.mctradepost.raid_summon.seeking")
+                            .sendTo(marketplace.getColony())
+                            .forAllPlayers();
+                        marketplace.markDirty();
+                        break;
+
                     case UNRECOGNIZED:
                         // An unrecognized companion item has been used, or something else caused the ritual to fail.
                         // Discard the companion item, but leave the ritual active for a valid companion item to be added.
@@ -218,6 +240,48 @@ public class WishingWellHandler
                 }
             }
         }
+    }
+
+    private static void processPendingRitual(@Nonnull ServerLevel level, @Nonnull BuildingMarketplace marketplace, @Nonnull BlockPos pos, RitualState state, Map<BlockPos, RitualState> rituals)
+    {
+        ResourceLocation ritualId = state.getPendingRitualId();
+        RitualDefinitionHelper ritual = ritualId == null ? null : RitualManager.getRitual(ritualId);
+        if (ritual == null)
+        {
+            LOGGER.warn("Pending ritual {} at {} no longer has a definition; refunding its payment.", ritualId, pos);
+            refundEscrow(level, pos, state);
+            rituals.remove(pos);
+            marketplace.markDirty();
+            return;
+        }
+
+        state.incrementPendingAttempts();
+        marketplace.markDirty();
+        RitualResult result = executeRitual(marketplace, level, pos, ritual, state);
+        if (result == RitualResult.COMPLETED)
+        {
+            state.clearPending();
+            rituals.remove(pos);
+            return;
+        }
+
+        if (result == RitualResult.PENDING && state.getPendingAttempts() < MAX_PENDING_ATTEMPTS)
+        {
+            return;
+        }
+
+        LOGGER.warn("Pending ritual {} at {} ended with {} after {} attempts; refunding its payment.",
+            ritualId, pos, result, state.getPendingAttempts());
+        if (SummonRitualProcessor.RAIDER_TAG.equals(ritual.target()))
+        {
+            int finishedRaids = SummonRitualProcessor.finishActiveRaids(marketplace.getColony());
+            LOGGER.info("Marked {} active raid event(s) as done after raid summoning expired at {}.", finishedRaids, pos);
+        }
+        MessageUtils.format("ritual.mctradepost.raid_summon.not_found")
+            .sendTo(marketplace.getColony())
+            .forAllPlayers();
+        refundEscrow(level, pos, state);
+        rituals.remove(pos);
     }
 
     /**
@@ -422,84 +486,26 @@ public class WishingWellHandler
                     return RitualResult.NEEDS_INGREDIENTS;
                 }
 
-                RitualResult result = RitualResult.UNRECOGNIZED;
-
-                /* 
-                 * To add a new ritual *type*, it needs an entry here (with associated handler function) 
-                 * and in RitualDefintionHelper.describe() to set up the JEI with the description
-                 */
-                switch (ritual.effect())
+                if (state.getCompanionCount() < ritual.companionItemCount())
                 {
-                    case RitualManager.RITUAL_EFFECT_SLAY:
-                        if (SummonRitualProcessor.processRitualSlay(level, pos, ritual))
-                        {
-                            result = RitualResult.COMPLETED;
-                        }
-                        else
-                        {
-                            result = RitualResult.FAILED;
-                        }
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_WEATHER:
-                        if (WeatherRitualProcessor.processRitualWeather(level, pos, ritual))
-                        {
-                            result = RitualResult.COMPLETED;
-                        }
-                        else
-                        {
-                            result = RitualResult.FAILED;
-                        }
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_SUMMON:
-                        if (SummonRitualProcessor.processRitualSummon(level, pos, ritual, state))
-                        {
-                            result = RitualResult.COMPLETED;
-                        }
-                        else
-                        {
-                            result = RitualResult.FAILED;
-                        }
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_TRANSFORM:
-                        result = TransformRitualProcessor.processRitualTransform(level, pos, ritual, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_COMMUNITY:
-                        result = CommunityRitualProcessor.processRitualCommunity(marketplace, pos, ritual, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_OUTPOST:
-                        result = OutpostRitualProcessor.processRitualOutpost(marketplace, pos, ritual, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_KNOWLEDGE:
-                        result = KnowledgeRitualProcessor.processRitualKnowledge(marketplace, pos, ritual, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_RESURRECTION:
-                        result = ResurrectionRitualProcessor.process(marketplace, pos, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_SOWING:
-                        result = SowingRitualProcessor.process(marketplace, pos, state);
-                        break;
-
-                    case RitualManager.RITUAL_EFFECT_UNDERSTANDING:
-                        result = UnderstandingRitualProcessor.process(marketplace, pos, ritual, state);
-                        break;
-
-                    default:
-                        LOGGER.warn("Unknown ritual effect: {}", ritual.effect());
-                        break;
+                    return RitualResult.NEEDS_INGREDIENTS;
                 }
+
+                RitualResult result = executeRitual(marketplace, level, pos, ritual, state);
 
                 if (result == RitualResult.COMPLETED)
                 {
                     state.burnCompanionItems(ritual.companionItemCount());
                     state.burnCoins(requiredCoins);
+                }
+                else if (result == RitualResult.PENDING)
+                {
+                    List<ItemStack> escrowedItems = new ArrayList<>();
+                    escrowedItems.addAll(takeItems(state.companionItems, ritual.companionItemCount()));
+                    escrowedItems.addAll(takeItemsForType(state.baseCoins, ritual.getCoinAsItem(), ritual.requiredCoins()));
+                    escrowedItems.addAll(takeItemsForType(state.goldCoins, ritual.getCoinAsItem(), ritual.requiredCoins()));
+                    escrowedItems.addAll(takeItemsForType(state.diamondCoins, ritual.getCoinAsItem(), ritual.requiredCoins()));
+                    state.beginPending(ritual.getId(), level.getGameTime(), escrowedItems);
                 }
 
                 return result;
@@ -507,6 +513,73 @@ public class WishingWellHandler
         }
 
         return RitualResult.UNRECOGNIZED;
+    }
+
+    private static RitualResult executeRitual(@Nonnull BuildingMarketplace marketplace, @Nonnull ServerLevel level, @Nonnull BlockPos pos, RitualDefinitionHelper ritual, @Nonnull RitualState state)
+    {
+        return switch (ritual.effect())
+        {
+            case RitualManager.RITUAL_EFFECT_SLAY -> SummonRitualProcessor.processRitualSlay(level, pos, ritual)
+                ? RitualResult.COMPLETED : RitualResult.FAILED;
+            case RitualManager.RITUAL_EFFECT_WEATHER -> WeatherRitualProcessor.processRitualWeather(level, pos, ritual)
+                ? RitualResult.COMPLETED : RitualResult.FAILED;
+            case RitualManager.RITUAL_EFFECT_SUMMON -> SummonRitualProcessor.processRitualSummon(level, pos, ritual, state);
+            case RitualManager.RITUAL_EFFECT_TRANSFORM -> TransformRitualProcessor.processRitualTransform(level, pos, ritual, state);
+            case RitualManager.RITUAL_EFFECT_COMMUNITY -> CommunityRitualProcessor.processRitualCommunity(marketplace, pos, ritual, state);
+            case RitualManager.RITUAL_EFFECT_OUTPOST -> OutpostRitualProcessor.processRitualOutpost(marketplace, pos, ritual, state);
+            case RitualManager.RITUAL_EFFECT_KNOWLEDGE -> KnowledgeRitualProcessor.processRitualKnowledge(marketplace, pos, ritual, state);
+            case RitualManager.RITUAL_EFFECT_RESURRECTION -> ResurrectionRitualProcessor.process(marketplace, pos, state);
+            case RitualManager.RITUAL_EFFECT_SOWING -> SowingRitualProcessor.process(marketplace, pos, state);
+            case RitualManager.RITUAL_EFFECT_UNDERSTANDING -> UnderstandingRitualProcessor.process(marketplace, pos, ritual, state);
+            default -> {
+                LOGGER.warn("Unknown ritual effect: {}", ritual.effect());
+                yield RitualResult.UNRECOGNIZED;
+            }
+        };
+    }
+
+    private static List<ItemStack> takeItems(List<ItemEntity> entities, int amount)
+    {
+        List<ItemStack> taken = new ArrayList<>();
+        int remaining = amount;
+        for (ItemEntity entity : entities)
+        {
+            if (remaining <= 0)
+            {
+                break;
+            }
+            ItemStack source = entity.getItem();
+            int count = Math.min(remaining, source.getCount());
+            taken.add(source.copyWithCount(count));
+            source.shrink(count);
+            remaining -= count;
+            if (source.isEmpty())
+            {
+                entity.discard();
+            }
+        }
+        return taken;
+    }
+
+    private static List<ItemStack> takeItemsForType(List<ItemEntity> entities, Item item, int amount)
+    {
+        if (entities == null || item == null || entities.isEmpty() || !entities.getFirst().getItem().is(item))
+        {
+            return List.of();
+        }
+        return takeItems(entities, amount);
+    }
+
+    private static void refundEscrow(@Nonnull ServerLevel level, BlockPos pos, RitualState state)
+    {
+        for (ItemStack stack : state.getEscrowedItems())
+        {
+            if (stack == null) continue;
+
+            ItemEntity refund = new ItemEntity(level, pos.getX() + 0.5D, pos.getY() + 1.0D, pos.getZ() + 0.5D, stack);
+            level.addFreshEntity(refund);
+        }
+        state.clearPending();
     }
 
     /**

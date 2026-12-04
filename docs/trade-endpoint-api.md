@@ -28,9 +28,10 @@ different registered owner at the position returns `REGISTERED_ENDPOINT_CONFLICT
 `NATIVE_ENDPOINT_CONFLICT`. A missing registration resolves to `null`; an in-transit export remains persisted and retries after
 the same identity registers again. Registrations are cleared on server shutdown.
 
-Registration also makes the loaded endpoint a route-discovery candidate. Every native Trade Station evaluates candidates independently
-through the normal `TrackRouteConnection` search. A station persists the endpoint in its existing destination and connection state only
-after a valid route is found, so one endpoint may attach to multiple stations. Temporary `unregister` calls preserve those attachments.
+Registration also makes the loaded endpoint visible to same-dimension native Trade Stations. Each station persists the endpoint as a
+known destination when it first discovers it, so the endpoint remains visible through later temporary unloads and `unregister` calls.
+Route discovery remains disabled until a player enables the endpoint on that station's connections screen. The station then evaluates
+the endpoint through the normal `TrackRouteConnection` search, so one endpoint may attach to multiple stations.
 When the block is permanently removed, call `TradeEndpointRegistry.withdraw` instead. Withdrawal cancels safe in-flight transactions
 and removes every attachment; it returns `false` while cargo has been accepted but settlement is incomplete, and the block removal must
 be deferred until a later retry succeeds.
