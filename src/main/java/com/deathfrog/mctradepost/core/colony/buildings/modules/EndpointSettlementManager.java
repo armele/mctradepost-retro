@@ -9,6 +9,8 @@ import java.util.UUID;
 import javax.annotation.Nonnull;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
+import com.deathfrog.mctradepost.MCTPConfig;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 
@@ -30,14 +32,14 @@ public final class EndpointSettlementManager
     private static final int TICKET_RADIUS = 0;
     private static final int TICKET_ATTEMPT_TICKS = 200;
     private static final int RETRY_COOLDOWN_TICKS = 1200;
-    private static final int LOG_INTERVAL_TICKS = 1200;
-    private static final int TICKET_SAFETY_TIMEOUT = 12020;
+    private static final int SETTLEMENT_RETRY_TICKS = 40;
+    private static final int MAX_TICKETED_CHUNKS = 8;
     private static final Map<UUID, SettlementJob> JOBS = new HashMap<UUID, SettlementJob>();
     private static final Map<TicketKey, TicketReference> TICKETS = new HashMap<TicketKey, TicketReference>();
 
     @SuppressWarnings("null")
     private static final @Nonnull TicketType<ChunkPos> ENDPOINT_TICKET = TicketType.create(
-        "mctradepost_endpoint_settlement", Comparator.comparingLong(ChunkPos::toLong), TICKET_SAFETY_TIMEOUT);
+        "mctradepost_endpoint_settlement", Comparator.comparingLong(ChunkPos::toLong), TICKET_ATTEMPT_TICKS + 20);
 
     private EndpointSettlementManager()
     {
@@ -54,11 +56,10 @@ public final class EndpointSettlementManager
         @Nonnull StationData endpointData)
     {
         UUID shipmentId = shipment.getShipmentId();
-        if (!JOBS.containsKey(shipmentId))
+        if (!shipment.isSettlementBlocked() && !JOBS.containsKey(shipmentId))
         {
             SettlementJob job = new SettlementJob(station, shipment, endpointData);
             JOBS.put(shipmentId, job);
-            job.beginTicketAttempt(station.getColony().getWorld().getServer());
         }
     }
 
@@ -78,6 +79,17 @@ public final class EndpointSettlementManager
         {
             job.releaseTicket();
         }
+    }
+
+    /**
+     * Summarizes active automatic settlement work for the registry command.
+     *
+     * @return pending job and held chunk counts for the current server
+     */
+    public static @Nonnull String describeActiveWork()
+    {
+        return "Automatic settlement: " + JOBS.size() + " pending job(s), "
+            + TICKETS.size() + " ticketed chunk(s).";
     }
 
     /**
@@ -115,38 +127,44 @@ public final class EndpointSettlementManager
     }
 
     @SuppressWarnings("null")
-    private static void acquireTicket(MinecraftServer server, SettlementJob job)
+    private static TicketReference acquireTicket(MinecraftServer server, SettlementJob job)
     {
         TicketKey key = job.ticketKey();
         TicketReference reference = TICKETS.get(key);
         if (reference != null)
         {
+            if (server.getTickCount() - reference.expiresAt >= 0)
+            {
+                return null;
+            }
             reference.references++;
-            job.ticketHeld = true;
-            return;
+            return reference;
         }
 
         ServerLevel level = server.getLevel(key.dimension());
-        if (level == null)
+        if (level == null || TICKETS.size() >= MAX_TICKETED_CHUNKS
+            || TradeEndpointRegistry.getDescriptor(job.endpointData.getGlobalPosition()) == null
+            || level.isLoaded(job.endpointData.getBuildingPosition()))
         {
-            return;
+            return null;
         }
         
         level.getChunkSource().addRegionTicket(ENDPOINT_TICKET, key.chunk(), TICKET_RADIUS, key.chunk());
-        TICKETS.put(key, new TicketReference(level));
-        job.ticketHeld = true;
+        reference = new TicketReference(level, server.getTickCount() + TICKET_ATTEMPT_TICKS);
+        TICKETS.put(key, reference);
+        return reference;
     }
 
     @SuppressWarnings("null")
     private static void releaseTicket(SettlementJob job)
     {
-        if (!job.ticketHeld)
+        if (job.ticket == null)
         {
             return;
         }
         TicketKey key = job.ticketKey();
         TicketReference reference = TICKETS.get(key);
-        job.ticketHeld = false;
+        job.ticket = null;
         if (reference == null)
         {
             return;
@@ -164,11 +182,13 @@ public final class EndpointSettlementManager
     private static final class TicketReference
     {
         private final ServerLevel level;
+        private final int expiresAt;
         private int references = 1;
 
-        private TicketReference(ServerLevel level)
+        private TicketReference(ServerLevel level, int expiresAt)
         {
             this.level = level;
+            this.expiresAt = expiresAt;
         }
     }
 
@@ -177,10 +197,10 @@ public final class EndpointSettlementManager
         private final BuildingStation station;
         private final ExportData shipment;
         private final StationData endpointData;
-        private int attemptTicks;
         private int cooldownTicks;
-        private int logTicks;
-        private boolean ticketHeld;
+        private int settlementRetryTicks;
+        private boolean endpointSeen;
+        private TicketReference ticket;
 
         private SettlementJob(BuildingStation station, ExportData shipment, StationData endpointData)
         {
@@ -195,53 +215,46 @@ public final class EndpointSettlementManager
             return new TicketKey(endpointData.getDimension(), new ChunkPos(endpointData.getBuildingPosition()));
         }
 
-        private void beginTicketAttempt(MinecraftServer server)
-        {
-            attemptTicks = TICKET_ATTEMPT_TICKS;
-            cooldownTicks = 0;
-            if (endpointData.getEndpoint() == null)
-            {
-                acquireTicket(server, this);
-            }
-        }
-
         private boolean tick(MinecraftServer server)
         {
-            if (!shipment.isSettlementPending())
+            if (!shipment.isSettlementPending() || shipment.isSettlementBlocked() || shipment.isCancellationPending())
             {
                 return true;
             }
-            if (endpointData.getEndpoint() != null)
+            boolean loadingEnabled = MCTPConfig.loadExternalEndpointsForSettlement.get();
+            if (ticket != null && (!loadingEnabled || server.getTickCount() - ticket.expiresAt >= 0))
             {
-                station.completeExport(shipment);
-                return !shipment.isSettlementPending();
+                MCTradePostMod.LOGGER.debug("Settlement ticket ended for shipment {} at {} (endpoint registered during attempt: {}).",
+                    shipment.getShipmentId(), endpointData.getGlobalPosition(), endpointSeen);
+                releaseTicket();
+                cooldownTicks = RETRY_COOLDOWN_TICKS;
             }
-            if (logTicks <= 0)
-            {
-                MCTradePostMod.LOGGER.info("Shipment {} is waiting for endpoint {} to load before settlement.",
-                    shipment.getShipmentId(), endpointData.getGlobalPosition());
-                logTicks = LOG_INTERVAL_TICKS;
-            }
-            else
-            {
-                logTicks--;
-            }
-            if (ticketHeld)
-            {
-                attemptTicks--;
-                if (attemptTicks <= 0)
-                {
-                    releaseTicket();
-                    cooldownTicks = RETRY_COOLDOWN_TICKS;
-                }
-            }
-            else if (cooldownTicks > 0)
+            if (cooldownTicks > 0)
             {
                 cooldownTicks--;
             }
-            else
+            if (settlementRetryTicks > 0)
             {
-                beginTicketAttempt(server);
+                settlementRetryTicks--;
+            }
+            if (endpointData.getEndpoint() != null)
+            {
+                endpointSeen = true;
+                if (settlementRetryTicks == 0)
+                {
+                    settlementRetryTicks = SETTLEMENT_RETRY_TICKS;
+                    station.completeExport(shipment);
+                }
+                return !shipment.isSettlementPending() || shipment.isSettlementBlocked();
+            }
+            if (loadingEnabled && ticket == null && cooldownTicks == 0)
+            {
+                endpointSeen = false;
+                ticket = acquireTicket(server, this);
+                if (ticket == null)
+                {
+                    cooldownTicks = SETTLEMENT_RETRY_TICKS;
+                }
             }
             return false;
         }

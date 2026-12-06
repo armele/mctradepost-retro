@@ -179,7 +179,7 @@ public interface ITradeEndpoint
      *
      * @return immutable dimension-qualified endpoint position
      */
-    GlobalPos getTradeEndpointIdentity();
+    @Nonnull GlobalPos getTradeEndpointIdentity();
 
     /**
      * Returns the physical route-search starting position.

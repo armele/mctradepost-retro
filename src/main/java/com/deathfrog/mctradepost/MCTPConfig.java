@@ -61,6 +61,7 @@ public class MCTPConfig
     // Station Settings
     public static final ConfigValue<Integer> trackValidationFrequency;
     public static final ConfigValue<Integer> baseTradeSpeed;
+    public static final ConfigValue<Boolean> loadExternalEndpointsForSettlement;
     public static final ConfigValue<Double> railTradeSpeedMultiplier;
     public static final ConfigValue<Double> roadTradeSpeedMultiplier;
     public static final ConfigValue<Double> waterTradeSpeedMultiplier;
@@ -181,6 +182,9 @@ public class MCTPConfig
             .define("trackValidationFrequency", 6000);
 
         baseTradeSpeed = BUILDER.comment("Base trade speed per building level.").define("baseTradeSpeed", 4);
+        loadExternalEndpointsForSettlement = BUILDER.comment(
+            "Temporarily load external endpoint chunks to settle already arrived shipments.")
+            .define("loadExternalEndpointsForSettlement", true);
         railTradeSpeedMultiplier = BUILDER.comment("Shipment speed multiplier while traveling by rail.")
             .defineInRange("railTradeSpeedMultiplier", 1.0D, 1.0D, 100.0D);
         roadTradeSpeedMultiplier = BUILDER.comment("Shipment speed multiplier while traveling by road.")

@@ -120,8 +120,9 @@ class TradeEndpointRegistryStateTest
             this.identity = identity;
         }
 
+        @SuppressWarnings("null")
         @Override
-        public GlobalPos getTradeEndpointIdentity()
+        public @Nonnull GlobalPos getTradeEndpointIdentity()
         {
             return identity;
         }

@@ -96,6 +96,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
     private static final String TAG_SHIPMENT_ACCEPTED = "shipmentAccepted";
     private static final String TAG_PAYMENT_SETTLED = "paymentSettled";
     private static final String TAG_SETTLEMENT_PENDING = "settlementPending";
+    private static final String TAG_SETTLEMENT_BLOCKED = "settlementBlocked";
     private static final String TAG_TRANSACTION_ID = "transactionId";
     private static final String TAG_CANCELLATION_PENDING = "cancellationPending";
     private static final String TAG_LEGACY_PAYMENT_DEBITED = "legacyPaymentDebited";
@@ -207,6 +208,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                 exportData.setShipmentAccepted(compoundNBT.getBoolean(TAG_SHIPMENT_ACCEPTED));
                 exportData.setPaymentSettled(compoundNBT.getBoolean(TAG_PAYMENT_SETTLED));
                 exportData.setSettlementPending(compoundNBT.getBoolean(TAG_SETTLEMENT_PENDING));
+                exportData.setSettlementBlocked(compoundNBT.getBoolean(TAG_SETTLEMENT_BLOCKED));
                 exportData.setCancellationPending(compoundNBT.getBoolean(TAG_CANCELLATION_PENDING));
                 exportData.setLegacyPaymentDebited(compoundNBT.getBoolean(TAG_LEGACY_PAYMENT_DEBITED)
                     || (!compoundNBT.contains(TAG_TRANSACTION_ID) && shipDistance >= 0 && !reverse));
@@ -339,6 +341,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             compoundNBT.putBoolean(TAG_SHIPMENT_ACCEPTED, exportData.isShipmentAccepted());
             compoundNBT.putBoolean(TAG_PAYMENT_SETTLED, exportData.isPaymentSettled());
             compoundNBT.putBoolean(TAG_SETTLEMENT_PENDING, exportData.isSettlementPending());
+            compoundNBT.putBoolean(TAG_SETTLEMENT_BLOCKED, exportData.isSettlementBlocked());
             compoundNBT.putBoolean(TAG_CANCELLATION_PENDING, exportData.isCancellationPending());
             compoundNBT.putBoolean(TAG_LEGACY_PAYMENT_DEBITED, exportData.isLegacyPaymentDebited());
             compoundNBT.putString(TAG_SHIPMENT_KIND, exportData.getShipmentKind().name());

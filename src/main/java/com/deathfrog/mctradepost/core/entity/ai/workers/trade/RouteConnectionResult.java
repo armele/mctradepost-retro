@@ -33,6 +33,8 @@ public class RouteConnectionResult
     public @Nullable TradeRoute route;
     public long lastChecked;
     public @Nullable RouteFailureDiagnostic failureDiagnostic;
+    /** In-memory detail from the most recent cached physical validation. */
+    public @Nullable String validationRejection;
     /** External destination anchor associated with the reusable physical route, when known. */
     public @Nullable BlockPos externalAdmissionAnchor;
     private int consecutiveDiscoveryFailures;

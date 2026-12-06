@@ -53,7 +53,7 @@ public final class TradeRouteConnection
      * treated optimistically so validation does not force chunk loading.
      *
      * @param server active Minecraft server
-     * @param result cached connection result to validate
+     * @param result cached connection result to validate and update with any segment rejection
      * @return true when the cached route can still be considered connected
      */
     @SuppressWarnings("null")
@@ -65,6 +65,7 @@ public final class TradeRouteConnection
         }
 
         result.lastChecked = server.overworld().getGameTime();
+        result.validationRejection = null;
         TradeRoute route = result.route;
         if (route == null)
         {
@@ -76,32 +77,34 @@ public final class TradeRouteConnection
             ServerLevel level = server.getLevel(segment.dimension());
             if (level == null)
             {
-                return false;
+                return rejectSegment(result, segment, segment.type() == TradeRoute.SegmentType.TRANSFER
+                    ? segment.transferFrom() : segmentPosition(segment));
             }
 
             if (segment.type() == TradeRoute.SegmentType.TRANSFER)
             {
-                if (!validateTransferEndpoint(server, segment.transferFrom()) || !validateTransferEndpoint(server, segment.transferTo()))
+                if (!validateTransferEndpoint(server, segment.transferFrom()))
                 {
-                    return false;
+                    return rejectSegment(result, segment, segment.transferFrom());
+                }
+                if (!validateTransferEndpoint(server, segment.transferTo()))
+                {
+                    return rejectSegment(result, segment, segment.transferTo());
                 }
                 continue;
             }
 
-            if (segment.type() == TradeRoute.SegmentType.DOCK)
+            if (segment.type() == TradeRoute.SegmentType.DOCK || segment.type() == TradeRoute.SegmentType.INTERCHANGE)
             {
-                if (segment.path().isEmpty() || !level.getBlockState(segment.path().getFirst()).is(MCTradePostMod.TRADE_DOCK.get()))
+                if (segment.path().isEmpty())
                 {
-                    return false;
+                    return rejectSegment(result, segment, null);
                 }
-                continue;
-            }
-
-            if (segment.type() == TradeRoute.SegmentType.INTERCHANGE)
-            {
-                if (segment.path().isEmpty() || !level.getBlockState(segment.path().getFirst()).is(MCTradePostMod.TRADE_INTERCHANGE.get()))
+                BlockPos handoff = segment.path().getFirst();
+                if (level.isLoaded(handoff) && !level.getBlockState(handoff).is(segment.type() == TradeRoute.SegmentType.DOCK
+                    ? MCTradePostMod.TRADE_DOCK.get() : MCTradePostMod.TRADE_INTERCHANGE.get()))
                 {
-                    return false;
+                    return rejectSegment(result, segment, segmentPosition(segment));
                 }
                 continue;
             }
@@ -110,7 +113,7 @@ public final class TradeRouteConnection
             {
                 if (segment.path().isEmpty())
                 {
-                    return false;
+                    return rejectSegment(result, segment, null);
                 }
                 BlockPos bay = segment.path().getFirst();
                 if (!level.isLoaded(bay))
@@ -119,7 +122,7 @@ public final class TradeRouteConnection
                 }
                 if (!level.getBlockState(bay).is(MCTradePostMod.MOORING_BAY.get()) || !BlockMooringBay.isOpenToSky(level, bay))
                 {
-                    return false;
+                    return rejectSegment(result, segment, segmentPosition(segment));
                 }
                 continue;
             }
@@ -128,27 +131,42 @@ public final class TradeRouteConnection
             {
                 if (segment.path().isEmpty())
                 {
-                    return false;
+                    return rejectSegment(result, segment, null);
                 }
                 continue;
             }
 
             if (segment.type() != TradeRoute.SegmentType.RAIL)
             {
-                if (!ModalPathConnection.validate(level, segment))
+                if (!ModalPathConnection.validate(level, segment, position -> rejectSegment(result, segment,
+                    position == null ? null : new DimPos(segment.dimension(), position))))
                 {
                     return false;
                 }
                 continue;
             }
 
-            if (!validateRailSegment(level, segment.path()))
+            if (!validateRailSegment(level, segment.path(), position -> rejectSegment(result, segment,
+                position == null ? null : new DimPos(segment.dimension(), position))))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    @SuppressWarnings("null")
+    private static DimPos segmentPosition(TradeRoute.Segment segment)
+    {
+        return segment.path().isEmpty() ? null : new DimPos(segment.dimension(), segment.path().getFirst());
+    }
+
+    private static boolean rejectSegment(RouteConnectionResult result, TradeRoute.Segment segment, DimPos position)
+    {
+        result.validationRejection = "segment=" + segment.type() + " position=" +
+            (position == null ? "missing" : position.shortDescription());
+        return false;
     }
 
     /**
@@ -858,10 +876,12 @@ public final class TradeRouteConnection
      * @param path ordered endpoint-inclusive rail path
      * @return {@code true} when the path is non-empty and every loaded interior position remains a track block
      */
-    private static boolean validateRailSegment(ServerLevel level, List<BlockPos> path)
+    private static boolean validateRailSegment(ServerLevel level, List<BlockPos> path,
+        java.util.function.Consumer<BlockPos> onRejection)
     {
         if (path == null || path.isEmpty())
         {
+            onRejection.accept(null);
             return false;
         }
 
@@ -870,6 +890,7 @@ public final class TradeRouteConnection
             BlockPos step = path.get(i);
             if (step == null)
             {
+                onRejection.accept(null);
                 return false;
             }
             if (!level.isLoaded(step))
@@ -878,6 +899,7 @@ public final class TradeRouteConnection
             }
             if (!DimensionalLinkageItem.isTrackBlock(level, step))
             {
+                onRejection.accept(step);
                 return false;
             }
         }

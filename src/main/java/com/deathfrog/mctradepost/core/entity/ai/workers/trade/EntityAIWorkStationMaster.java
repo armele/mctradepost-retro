@@ -220,12 +220,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * This method is responsible for finding a matching export for a given set of exports.
-     * It will iterate through all the exports and check if the destination exists or if the order should be eliminated.
-     * It will also check if the route connection is valid or if the remote station is staffed.
-     * If all the above conditions are met, it will mark the export for shipment and return the next state.
-     * If not all conditions are met, it will notify the remote station of insufficient funds and mark the export for cooldown.
-     * If no exports are found to be shipped, it will return the next state.
+     * Selects a shipment or requests missing goods. Open, connected external destinations with stock on hand
+     * receive first consideration. Temporarily closed or unloaded adapters retain their configured orders.
      *
      * @return The next AI state to transition to.
      */
@@ -249,7 +245,29 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
         int unsatisfiedNeeds = 0;
 
+        List<ExportData> deferred = new ArrayList<>();
+        List<ExportData> ordered = new ArrayList<>();
         for (ExportData exportData : exportsModule.getExports())
+        {
+            StationData destination = exportData.getDestinationStationData();
+            if (!exportData.isReverse() && destination.isAdapterEndpoint() && building.shouldAttemptConnection(destination)
+                && exportData.getShipmentCountdown() != 0 && exportData.getShipDistance() < 0
+                && exportData.getLastShipDay() != building.getColony().getDay()
+                && !exportData.isInsufficientFunds() && hasLocalSupply(exportData))
+            {
+                RouteConnectionResult route = building.getRouteConnectionResult(destination);
+                ITradeEndpoint endpoint = destination.getEndpoint();
+                if (route != null && route.isConnected() && endpoint != null && endpoint.isOpenForTrade())
+                {
+                    ordered.add(exportData);
+                    continue;
+                }
+            }
+            deferred.add(exportData);
+        }
+        ordered.addAll(deferred);
+
+        for (ExportData exportData : ordered)
         {
             // Return cargo is already escrowed and is dispatched by the export module. Keeping it out of this loop preserves the
             // inventory, payment, and route semantics of ordinary station-to-station exports.
@@ -281,6 +299,19 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 continue;
             }
 
+            final StationData dest = exportData.getDestinationStationData();
+            final ITradeEndpoint remote = dest.getEndpoint();
+            final RouteConnectionResult conn = building.getRouteConnectionResult(dest);
+            if (dest.isAdapterEndpoint() && (remote == null || !remote.isOpenForTrade()
+                || conn == null || !conn.isConnected()))
+            {
+                if (!hasLocalSupply(exportData) && !hasOpenExportRequest(exportData.getTradeItem().getItemStack()))
+                {
+                    unsatisfiedNeeds++;
+                }
+                continue;
+            }
+
             // 1) Destination must exist or we eliminate the order
             IAIState state = resolveDestinationOrEliminate(exportData);
             if (state != null)
@@ -288,12 +319,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 return state;
             }
 
-            // From here on, these are safe to dereference
-            final StationData dest = exportData.getDestinationStationData();
-            final ITradeEndpoint remote = dest.getEndpoint();
-
             // 2) Connection lookup or check
-            final RouteConnectionResult conn = building.getRouteConnectionResult(dest);
             state = getConnectionOrCheck(conn, dest, exportData);
             if (state != null)
             {
@@ -556,10 +582,10 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
 
     /**
-     * Initiates trade shipment by setting the shipment distance to 0 for the current export. 
-     * If there is no current export, does nothing.
+     * Revalidates dispatch prerequisites, including current external availability and offer terms, before
+     * reserving payment and launching the shipment.
      * 
-     * @return the next AI state to transition to, which is always IDLE.
+     * @return the next worker state
      */
     protected IAIState sendShipment() 
     {
@@ -574,6 +600,19 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             int routeDistance = tcr.getRouteDistance();
             ITradeEndpoint destinationEndpoint = currentExport.getDestinationStationData().getEndpoint();
+            if (currentExport.getDestinationStationData().isAdapterEndpoint())
+            {
+                if (!building.shouldAttemptConnection(currentExport.getDestinationStationData())
+                    || destinationEndpoint == null || !destinationEndpoint.isOpenForTrade())
+                {
+                    currentExport = null;
+                    return DECIDE;
+                }
+                if (!destinationEndpoint.acceptsImport(currentExport.getTradeItem(), currentExport.getCost()))
+                {
+                    return StationMasterStates.ELIMINATE_OLD_ORDER;
+                }
+            }
             ITradeCapable destinationBuilding = destinationEndpoint instanceof ITradeCapable tradeCapable ? tradeCapable : null;
             boolean airRouteLaunchable = currentExport.getDestinationStationData().isAdapterEndpoint()
                 ? AirRouteConnection.canLaunchExternal(building, tcr.getRoute(), false)
@@ -1074,6 +1113,13 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             if (exportData.getDestinationStationData().isOutpost())
             {
                 // Requests for outpost exports are set up by the request resolver system; don't duplicate them here.
+                continue;
+            }
+
+            StationData destination = exportData.getDestinationStationData();
+            if (destination.isAdapterEndpoint()
+                && (!building.shouldAttemptConnection(destination) || exportData.getShipmentCountdown() == 0))
+            {
                 continue;
             }
 

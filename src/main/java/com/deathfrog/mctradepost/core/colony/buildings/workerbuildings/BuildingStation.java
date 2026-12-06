@@ -24,6 +24,8 @@ import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointConnectionState;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointAvailability;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointWakeProvider;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointWakeProviders;
 import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.api.colony.buildings.jobs.MCTPModJobs;
 import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
@@ -781,7 +783,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         ListTag attemptTagList = new ListTag();
         for (StationData station : connectionAttempts)
         {
-            attemptTagList.add(station.toNBT());
+            if (!BlockPos.ZERO.equals(station.getBuildingPosition()))
+            {
+                attemptTagList.add(station.toNBT());
+            }
         }
         compound.put(TAG_CONNECTION_ATTEMPTS, attemptTagList);
         compound.put(NativeTradeTransactionLedger.NBT_TAG, tradeTransactionLedger.serializeNBT());
@@ -800,7 +805,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Deserializes the state of the building from NBT, including the list of stations.
+     * Restores the building from NBT and schedules a save if invalid station entries are discarded.
      * 
      * @param provider The holder lookup provider for item and block references.
      * @param compound The compound tag containing the serialized state of the building.
@@ -816,6 +821,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         routeValidationQueue.clear();
         tradeTransactionLedger.deserializeNBT(compound.getCompound(NativeTradeTransactionLedger.NBT_TAG), getColony().getDay());
 
+        boolean discardedInvalidStation = false;
         ListTag stationTagList = compound.getList(TAG_STATIONS, Tag.TAG_COMPOUND);
         for (int i = 0; i < stationTagList.size(); ++i)
         {
@@ -829,9 +835,13 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             else
             {
                 MCTradePostMod.LOGGER.warn("Failed to deserialize station data from tag: {}", stationTag);
+                discardedInvalidStation = true;
             }
         }
-        deserializeConnectionResults(compound.getList(TAG_CONNECTION_RESULTS, Tag.TAG_COMPOUND));
+        if (deserializeConnectionResults(compound.getList(TAG_CONNECTION_RESULTS, Tag.TAG_COMPOUND)))
+        {
+            discardedInvalidStation = true;
+        }
 
         if (compound.contains(TAG_CONNECTION_ATTEMPTS, Tag.TAG_LIST))
         {
@@ -842,6 +852,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 if (station != null)
                 {
                     connectionAttempts.add(station);
+                }
+                else
+                {
+                    discardedInvalidStation = true;
                 }
             }
         }
@@ -861,11 +875,16 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             trainDeliveryResolverToken =
                 StandardFactoryController.getInstance().deserializeTag(provider, compound.getCompound(NBT_TDR_TOKEN));
         }
+
+        if (discardedInvalidStation)
+        {
+            markDirty();
+        }
     }
 
     /**
      * Serializes the current building state for its client view, including known stations, connection status, transport modes, and
-     * non-origin route dimensions.
+     * non-origin route dimensions, and external endpoint wake eligibility.
      *
      * @param buf      The buffer to serialize the state of the building into.
      * @param fullSync Whether or not to serialize the full state of the building, or just the delta.
@@ -899,6 +918,12 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 ? TradeEndpointAvailability.UNAVAILABLE
                 : endpoint.isOpenForTrade() ? TradeEndpointAvailability.OPEN : TradeEndpointAvailability.CLOSED;
             buf.writeEnum(availability);
+            TradeEndpointWakeProvider wakeProvider = TradeEndpointWakeProviders.find(descriptor);
+            RouteConnectionResult wakeRoute = getRouteConnectionResult(station.getValue());
+            buf.writeBoolean(wakeProvider != null && availability != TradeEndpointAvailability.OPEN
+                && wakeRoute != null && wakeRoute.isConnected()
+                && attemptConnection && getColony().getWorld() instanceof ServerLevel serverLevel
+                && wakeProvider.mayWake(serverLevel.getServer(), descriptor, new StationData(this)));
             List<TradeEndpointImportOffer> offers = endpoint != null && station.getValue().isAdapterEndpoint()
                 ? endpoint.getImportOffers() : List.of();
             buf.writeVarInt(offers.size());
@@ -1034,10 +1059,12 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      * Restores cached route connection results from NBT.
      *
      * @param list serialized connection-result list
+     * @return whether a result was discarded because its station data was invalid
      */
     @SuppressWarnings("null")
-    private void deserializeConnectionResults(ListTag list)
+    private boolean deserializeConnectionResults(ListTag list)
     {
+        boolean discardedInvalidStation = false;
         for (int i = 0; i < list.size(); i++)
         {
             CompoundTag tag = list.getCompound(i);
@@ -1045,6 +1072,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             if (stationData == null)
             {
                 MCTradePostMod.LOGGER.warn("Skipping connection result with invalid station data: {}", tag);
+                discardedInvalidStation = true;
                 continue;
             }
 
@@ -1071,6 +1099,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             result.setConsecutiveDiscoveryFailures(tag.getInt(TAG_CONNECTION_DISCOVERY_FAILURES));
             routeConnectionResults.put(stationData, result);
         }
+        return discardedInvalidStation;
     }
 
     private static RouteFailureDiagnostic readFailureDiagnostic(CompoundTag tag)
@@ -1436,6 +1465,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         {
             if (!remoteEndpoint.acceptShipment(endpointShipment))
             {
+                if (exportData.getDestinationStationData().isAdapterEndpoint())
+                {
+                    return;
+                }
                 remoteEndpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
                 MCTPInventoryUtils.insertOrDropByQuantity(this, exportData.getTradeItem());
                 exportData.setShipDistance(-1);
@@ -1600,11 +1633,12 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             TradeEndpointSourceResult result = source.settleExportPayment(shipment.getTransactionId(), shipment.getCost());
             if (!result.isSuccessful())
             {
-                if (!result.isRetryable() && shipment.markSellerPaymentFailureWarned())
+                if (!result.isRetryable())
                 {
+                    shipment.setSettlementBlocked(true);
+                    markTradesDirty();
                     LOGGER.warn("External seller payment settlement failed for a non-temporary reason for shipment {} transaction {} "
-                            + "from endpoint {} at price {}: {}. The completed cargo and committed native payment remain pending "
-                            + "for idempotent settlement recovery.",
+                            + "from endpoint {} at price {}: {}. Automatic settlement paused with cargo and payment state preserved.",
                         shipment.getShipmentId(), shipment.getTransactionId(), source.getTradeEndpointIdentity(),
                         shipment.getCost(), result);
                 }

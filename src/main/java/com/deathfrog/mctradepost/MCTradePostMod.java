@@ -83,6 +83,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.PetMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ResortGuestMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationConnectionAttemptMessage;
+import com.deathfrog.mctradepost.core.colony.buildings.modules.StationWakeEndpointMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteDiagnosticMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteRefreshMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StewIngredientMessage;
@@ -1638,6 +1639,7 @@ public class MCTradePostMod
             ResortGuestMessage.TYPE.register(registrar);
             StationLinkageMessage.TYPE.register(registrar);
             StationConnectionAttemptMessage.TYPE.register(registrar);
+            StationWakeEndpointMessage.TYPE.register(registrar);
             StationRouteDiagnosticMessage.TYPE.register(registrar);
             StationRouteRefreshMessage.TYPE.register(registrar);
             OutpostAssignMessage.TYPE.register(registrar);

@@ -34,13 +34,23 @@ class ExportDataTransactionTest
         assertFalse(exportData.isLegacyPaymentDebited());
     }
 
-    /** A non-temporary seller-payment failure is reported only once by each runtime shipment instance. */
+    /** Blocking settlement preserves pending cargo and payment state until the transaction resets. */
     @Test
-    void sellerPaymentFailureWarningIsClaimedOnce()
+    void blockingSettlementPreservesPendingTransaction()
     {
         ExportData exportData = new ExportData(null, StationData.EMPTY, (ItemStorage) null, 5, false);
 
-        assertTrue(exportData.markSellerPaymentFailureWarned());
-        assertFalse(exportData.markSellerPaymentFailureWarned());
+        exportData.setSettlementPending(true);
+        exportData.setShipmentAccepted(true);
+        exportData.setPaymentSettled(true);
+        exportData.setSettlementBlocked(true);
+
+        assertTrue(exportData.isSettlementBlocked());
+        assertTrue(exportData.isSettlementPending());
+        assertTrue(exportData.isShipmentAccepted());
+        assertTrue(exportData.isPaymentSettled());
+
+        exportData.resetTransactionState();
+        assertFalse(exportData.isSettlementBlocked());
     }
 }

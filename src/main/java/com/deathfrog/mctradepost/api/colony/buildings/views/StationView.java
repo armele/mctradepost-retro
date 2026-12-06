@@ -54,6 +54,7 @@ public class StationView extends AbstractBuildingView
     protected Map<StationData, RouteFailureDiagnostic> connectionFailures = new HashMap<>();
     protected Map<StationData, Component> endpointNames = new HashMap<>();
     protected Map<StationData, TradeEndpointAvailability> endpointAvailability = new HashMap<>();
+    private final Map<StationData, Boolean> wakeAllowed = new HashMap<>();
     protected Map<StationData, List<TradeEndpointImportOffer>> endpointOffers = new HashMap<>();
 
     public StationView(final IColonyView colony, final BlockPos location) 
@@ -103,6 +104,17 @@ public class StationView extends AbstractBuildingView
     public TradeEndpointAvailability getEndpointAvailability(@Nonnull StationData station)
     {
         return endpointAvailability.getOrDefault(station, TradeEndpointAvailability.UNAVAILABLE);
+    }
+
+    /**
+     * Returns the server's last advertised wake eligibility for a connection.
+     *
+     * @param station remote endpoint identity
+     * @return whether the connection currently advertises activation
+     */
+    public boolean mayWake(StationData station)
+    {
+        return wakeAllowed.getOrDefault(station, false);
     }
 
     /**
@@ -202,6 +214,7 @@ public class StationView extends AbstractBuildingView
         connectionFailures.clear();
         endpointNames.clear();
         endpointAvailability.clear();
+        wakeAllowed.clear();
         endpointOffers.clear();
         final int stationsize = buf.readInt();
         for (int i = 0; i < stationsize; i++)
@@ -222,6 +235,7 @@ public class StationView extends AbstractBuildingView
                     Component name = ComponentSerialization.STREAM_CODEC.decode(buf);
                     endpointNames.put(data, name);
                     endpointAvailability.put(data, buf.readEnum(TradeEndpointAvailability.class));
+                    wakeAllowed.put(data, buf.readBoolean());
                     int offerCount = buf.readVarInt();
                     List<TradeEndpointImportOffer> offers = new ArrayList<>(offerCount);
                     for (int offerIndex = 0; offerIndex < offerCount; offerIndex++)

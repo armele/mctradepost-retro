@@ -96,7 +96,7 @@ public class ExportData
     private boolean sourceCargoReserved;
     private boolean sourceCargoCommitted;
     private boolean sellerPaymentNotified;
-    private boolean sellerPaymentFailureWarned;
+    private boolean settlementBlocked;
     private @Nonnull List<TradeTransportMode> transportModes;
 
     // By default, ship infinitely. If set >0, the export will only be shipped shipmentCountdown number of times.
@@ -178,7 +178,7 @@ public class ExportData
         this.sourceCargoReserved = false;
         this.sourceCargoCommitted = false;
         this.sellerPaymentNotified = false;
-        this.sellerPaymentFailureWarned = false;
+        this.settlementBlocked = false;
         this.transportModes = List.of();
         this.shipDistance = -1;
         this.routeDistance = -1;
@@ -312,19 +312,23 @@ public class ExportData
     }
 
     /**
-     * Marks a non-temporary seller-payment failure as warned for this runtime shipment instance.
-     * This state is deliberately not persisted so an unresolved failure is reported again after restart.
+     * Reports whether automatic settlement has been paused after a non-retryable failure.
      *
-     * @return {@code true} only when this is the first warning for the shipment in the current runtime
+     * @return {@code true} when a persisted failure has paused automatic settlement
      */
-    public boolean markSellerPaymentFailureWarned()
+    public boolean isSettlementBlocked()
     {
-        if (sellerPaymentFailureWarned)
-        {
-            return false;
-        }
-        sellerPaymentFailureWarned = true;
-        return true;
+        return settlementBlocked;
+    }
+
+    /**
+     * Records whether an explicit non-retryable failure has paused automatic settlement.
+     *
+     * @param settlementBlocked whether automatic settlement is paused
+     */
+    public void setSettlementBlocked(boolean settlementBlocked)
+    {
+        this.settlementBlocked = settlementBlocked;
     }
 
     /**
@@ -564,6 +568,7 @@ public class ExportData
         shipmentAccepted = false;
         paymentSettled = false;
         settlementPending = false;
+        settlementBlocked = false;
         transactionId = UUID.randomUUID();
     }
 

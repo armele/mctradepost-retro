@@ -7,6 +7,7 @@ import java.util.List;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointDescriptor;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
+import com.deathfrog.mctradepost.core.colony.buildings.modules.EndpointSettlementManager;
 import com.mojang.brigadier.context.CommandContext;
 
 import net.minecraft.commands.CommandSourceStack;
@@ -43,6 +44,7 @@ public final class CommandTradeRegistryList extends AbstractCommands
         List<TradeEndpointDescriptor> descriptors = descriptors();
         source.sendSuccess(() -> Component.literal("External trade registry: " + descriptors.size()
             + " durable endpoint(s)."), false);
+        source.sendSuccess(() -> Component.literal(EndpointSettlementManager.describeActiveWork()), false);
         if (descriptors.isEmpty())
         {
             source.sendSuccess(() -> Component.literal("No durable external endpoints are registered."), false);

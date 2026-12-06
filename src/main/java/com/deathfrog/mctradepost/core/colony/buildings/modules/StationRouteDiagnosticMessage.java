@@ -52,17 +52,21 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
     private static final Map<ServerPlayer, Long> LAST_DIAGNOSTIC_TICK = new WeakHashMap<>();
 
     private StationData destination;
+    private final boolean forceChunkLoading;
 
     /**
      * Creates a diagnostic request for the exact connection row selected by the player.
      *
      * @param building local station view
      * @param destination selected destination identity
+     * @param forceChunkLoading whether to run a fresh search with chunk loading enabled
      */
-    public StationRouteDiagnosticMessage(final IBuildingView building, final StationData destination)
+    public StationRouteDiagnosticMessage(final IBuildingView building, final StationData destination,
+        final boolean forceChunkLoading)
     {
         super(TYPE, building);
         this.destination = destination;
+        this.forceChunkLoading = forceChunkLoading;
     }
 
     /**
@@ -75,6 +79,7 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
     {
         super(buf, type);
         destination = StationData.fromNBT(buf.readNbt());
+        forceChunkLoading = buf.readBoolean();
     }
 
     /**
@@ -87,6 +92,7 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
     {
         super.toBytes(buf);
         buf.writeNbt(destination.toNBT());
+        buf.writeBoolean(forceChunkLoading);
     }
 
     /**
@@ -127,11 +133,12 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
             return;
         }
 
-        runDiagnostic(player, station, remote);
+        runDiagnostic(player, station, remote, forceChunkLoading);
     }
 
     @SuppressWarnings("null")
-    private static void runDiagnostic(@Nonnull ServerPlayer player, BuildingStation station, StationData remote)
+    private static void runDiagnostic(@Nonnull ServerPlayer player, BuildingStation station, StationData remote,
+        boolean forceChunkLoading)
     {
         RouteConnectionResult cached = station.getRouteConnectionResult(remote);
         ITradeEndpoint endpoint = remote.getEndpoint();
@@ -153,7 +160,15 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
         reportProductionPolicy(player, station, remote);
 
         sendLine(player, "Cached state before diagnostic: " + cachedDescription(cached));
-        StationRouteCheck.check(station, remote, cached,
+        if (cached != null && cached.validationRejection != null)
+        {
+            sendLine(player, "Previous cached validation rejection: " + cached.validationRejection);
+        }
+        if (forceChunkLoading)
+        {
+            sendLine(player, "Diagnostic mode: fresh route search with chunk loading enabled");
+        }
+        StationRouteCheck.check(station, remote, cached, forceChunkLoading,
             () -> player.getServer() != null && player.getServer().getPlayerList().getPlayer(player.getUUID()) == player
                 && station.getColony().getPermissions().hasPermission(player, Action.MANAGE_HUTS)
                 && station.getStationAt(remote.getDimensionalPosition()) == remote
@@ -179,8 +194,6 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
 
         TradeRoute route = result.getRoute();
 
-        if (route == null) return;
-
         boolean physicalConnected = result.isConnected() && route != null;
         String branch = check.validatedCache() ? "Cached validation" : "Route search";
 
@@ -192,7 +205,9 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
         }
         else
         {
-            sendLine(player, branch + ": physicalRoute=no " + failureDescription(result.failureDiagnostic));
+            String detail = result.validationRejection == null ? failureDescription(result.failureDiagnostic)
+                : "rejected " + result.validationRejection;
+            sendLine(player, branch + ": physicalRoute=no " + detail);
             PacketDistributor.sendToPlayer(player, TradePathDebugPacket.clearOverlay());
         }
 

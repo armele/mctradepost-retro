@@ -84,10 +84,19 @@ public final class ModalPathConnection
      * @param segment cached road or water segment to validate
      * @return {@code true} when the segment is non-empty, has a supported type, and every loaded interior position remains valid
      */
-    @SuppressWarnings("null")
     public static boolean validate(ServerLevel level, TradeRoute.Segment segment)
     {
-        if (segment.path().isEmpty()) return false;
+        return validate(level, segment, position -> {});
+    }
+
+    @SuppressWarnings("null")
+    static boolean validate(ServerLevel level, TradeRoute.Segment segment, java.util.function.Consumer<BlockPos> onRejection)
+    {
+        if (segment.path().isEmpty())
+        {
+            onRejection.accept(null);
+            return false;
+        }
 
         BiPredicate<ServerLevel, BlockPos> valid;
         switch (segment.type())
@@ -97,6 +106,7 @@ public final class ModalPathConnection
             case WATER -> valid = ModalPathConnection::isNavigableWaterPosition;
 
             default -> {
+                onRejection.accept(null);
                 return false;
             }
         }
@@ -105,9 +115,11 @@ public final class ModalPathConnection
         {
             BlockPos pathpos = segment.path().get(i);
 
-            if (pathpos == null) return false;
-
-            if (level.isLoaded(pathpos) && !valid.test(level, pathpos)) return false;
+            if (pathpos == null || (level.isLoaded(pathpos) && !valid.test(level, pathpos)))
+            {
+                onRejection.accept(pathpos);
+                return false;
+            }
         }
         return true;
     }

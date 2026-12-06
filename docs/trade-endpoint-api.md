@@ -133,6 +133,23 @@ invalidated, and explicitly/permanently removed attachments. Callbacks may repea
 The native sending station is the sole authoritative owner of route-cache data. `ITradeEndpoint` exposes no route-cache methods;
 `RouteConnectionResult` and `TradeRoute` are internal results consumed by the native station and shipment pipeline.
 
+## Optional on-demand activation
+
+Register a `TradeEndpointWakeProvider` through `TradeEndpointWakeProviders.register` during mod initialization with the same
+endpoint type used in the durable descriptor. Both callbacks run on the server thread and can service an unloaded endpoint.
+`mayWake` must be a cheap, side-effect-free eligibility check. Trade Post rechecks it on a click from a player with the same
+permissions as an export action. `requestWake` receives the authenticated player, can apply additional policy,
+and must return a `TradeEndpointWakeResult`. `REQUESTED` confirms acceptance only. Readiness is still reported
+through endpoint availability.
+
+The provider owns the bounded activation duration, shared tickets, cooldown, readiness, and cleanup. Repeated clicks must
+reuse a pending or active lease without extending it. Scheduled and requested activation can share the same tickets.
+Keep `isOpenForTrade` false until the registered endpoint can service trades. Call
+`TradeEndpointRegistry.markWakeStateDirty(identity)` when readiness or eligibility changes, including while unloaded.
+
+Trade Post preserves outbound orders while an endpoint sleeps. The stationmaster can request their goods before it reopens
+and prioritizes ready shipments once it opens. The normal route, payment, and settlement checks still apply.
+
 ## External source offers
 
 An endpoint may also act as a seller by publishing immutable `TradeEndpointExportOffer` snapshots. `availableItems` is the total

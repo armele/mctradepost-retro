@@ -71,9 +71,25 @@ public final class StationRouteCheck
      * @param active caller-specific lifecycle check
      * @param complete receives the result without any connection cache writes by this class
      */
-    @SuppressWarnings("null")
     public static void check(BuildingStation station, @Nonnull StationData remote, @Nullable RouteConnectionResult cached,
         BooleanSupplier active, Consumer<Result> complete)
+    {
+        check(station, remote, cached, false, active, complete);
+    }
+
+    /**
+     * Checks a destination, optionally bypassing cached validation to search with chunk loading enabled.
+     *
+     * @param station source station
+     * @param remote destination
+     * @param cached current cached result, if any
+     * @param forceChunkLoading whether to run a fresh search with the existing chunk-loading limits
+     * @param active caller-specific lifecycle check
+     * @param complete receives the result without any connection cache writes by this class
+     */
+    @SuppressWarnings("null")
+    public static void check(BuildingStation station, @Nonnull StationData remote, @Nullable RouteConnectionResult cached,
+        boolean forceChunkLoading, BooleanSupplier active, Consumer<Result> complete)
     {
         MinecraftServer server = station.getColony().getWorld().getServer();
         BooleanSupplier eligible = () -> active.getAsBoolean() && station.getStationmaster() != null
@@ -103,7 +119,8 @@ public final class StationRouteCheck
             cachedAnchor = cached.closestPoint;
         }
         boolean anchorChanged = cachedAnchor != null && !anchor.equals(cachedAnchor);
-        boolean validate = cached != null && !anchorChanged && (established || anchor.equals(cached.externalAdmissionAnchor));
+        boolean validate = !forceChunkLoading && cached != null && !anchorChanged
+            && (established || anchor.equals(cached.externalAdmissionAnchor));
         
         RouteConnectionResult route = null;
         if (validate)
@@ -117,7 +134,7 @@ public final class StationRouteCheck
 
         if (!validate || (!established && !route.isConnected()))
         {
-            route = discover(station, remote, cached, cached == null || anchorChanged || validate);
+            route = discover(station, remote, cached, forceChunkLoading || cached == null || anchorChanged || validate);
             validate = false;
         }
 

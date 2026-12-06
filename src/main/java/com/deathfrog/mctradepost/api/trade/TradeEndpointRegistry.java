@@ -3,6 +3,8 @@ package com.deathfrog.mctradepost.api.trade;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.annotation.Nonnull;
+
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeEndpointAttachmentManager;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
@@ -75,7 +77,6 @@ public final class TradeEndpointRegistry
      * @return {@code true} when every attachment was safely removed and the endpoint was unregistered
      * @throws IllegalStateException if called off the server thread
      */
-    @SuppressWarnings("null")
     public static boolean withdraw(ITradeEndpoint endpoint)
     {
         requireServerThread();
@@ -177,7 +178,6 @@ public final class TradeEndpointRegistry
      * @param endpoint registered endpoint whose offers changed
      * @throws IllegalStateException if called off-thread or by an endpoint that does not own its registration
      */
-    @SuppressWarnings("null")
     public static void markOffersDirty(ITradeEndpoint endpoint)
     {
         requireServerThread();
@@ -186,6 +186,21 @@ public final class TradeEndpointRegistry
             throw new IllegalStateException("Only the registered endpoint may mark its offers dirty.");
         }
         TradeEndpointAttachmentManager.markOffersDirty(StationData.forRegisteredEndpoint(endpoint.getTradeEndpointIdentity()));
+    }
+
+    /**
+     * Refreshes attached station views when wake eligibility or availability changes.
+     * Works while the endpoint is unloaded and ignores unknown or withdrawn identities.
+     *
+     * @param identity durable registered endpoint identity
+     * @throws IllegalStateException if called off the server thread
+     */
+    public static void markWakeStateDirty(@Nonnull GlobalPos identity)
+    {
+        if (getDescriptor(identity) != null)
+        {
+            TradeEndpointAttachmentManager.markOffersDirty(StationData.forRegisteredEndpoint(identity));
+        }
     }
 
     /**

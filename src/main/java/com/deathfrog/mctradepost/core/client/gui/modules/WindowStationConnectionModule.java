@@ -14,6 +14,7 @@ import com.deathfrog.mctradepost.api.colony.buildings.views.StationView;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage.LinkageAction;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationConnectionAttemptMessage;
+import com.deathfrog.mctradepost.core.colony.buildings.modules.StationWakeEndpointMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteDiagnosticMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteRefreshMessage;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
@@ -50,6 +51,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
     private static final String TEXTURE_CHECKED = "minecolonies:textures/gui/builderhut/builder_button_mini_check.png";
     private static final String TEXTURE_UNCHECKED = "minecolonies:textures/gui/builderhut/builder_button_mini.png";
     private static final String IMAGE_HELP = "help";
+    private static final String BUTTON_WAKE_ENDPOINT = "wakeEndpoint";
     private static final String TOOLTIP_LINE_BREAK = "\n";
     private static final String STATIONCONNECTION_WINDOW_RESOURCE_SUFFIX = "gui/layouthuts/layoutstationconnection.xml";
     private Map<DimPos, StationData> stations = null;
@@ -70,8 +72,26 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         registerButton(BUTTON_REMOVE_LINKAGE, this::removeLinkage);
         registerButton(BUTTON_REFRESH_ROUTE, this::refreshRoute);
         registerButton(BUTTON_ATTEMPT_CONNECTION, this::toggleConnectionAttempt);
+        registerButton(BUTTON_WAKE_ENDPOINT, this::wakeEndpoint);
         connectionDisplayList = findPaneOfTypeByID(PANE_STATIONS, ScrollingList.class);
         linkageDisplayList = findPaneOfTypeByID(PANE_LINKAGES, ScrollingList.class);
+    }
+
+    private void wakeEndpoint(Button button)
+    {
+        int row = connectionDisplayList.getListElementIndexByPane(button);
+        if (row < 0 || stations == null || row >= stations.size())
+        {
+            return;
+        }
+        StationData destination = stations.values().toArray(new StationData[0])[row];
+        StationView stationView = (StationView) buildingView;
+        if (destination != null && destination.isAdapterEndpoint() && stationView.mayWake(destination)
+            && stationView.stationConnectionStatus(destination) == StationData.RouteConnectionStatus.CONNECTED
+            && stationView.shouldAttemptConnection(destination))
+        {
+            new StationWakeEndpointMessage(buildingView, destination.getGlobalPosition()).sendToServer();
+        }
     }
 
     /** Queues fresh route discovery for the connection represented by the clicked row. */
@@ -91,7 +111,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         final StationData destination = stations.values().toArray(new StationData[0])[row];
         if (Screen.hasShiftDown())
         {
-            new StationRouteDiagnosticMessage(buildingView, destination).sendToServer();
+            new StationRouteDiagnosticMessage(buildingView, destination, Screen.hasControlDown()).sendToServer();
             return;
         }
         button.disable();
@@ -204,8 +224,17 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
                 StationData.RouteConnectionStatus connectionStatus = ((StationView) buildingView).stationConnectionStatus(station);
                 Component statusText = connectionStatusText((StationView) buildingView, station, connectionStatus);
                 status.setText(statusText);
-                statusIcon.setVisible(connectionStatus != StationData.RouteConnectionStatus.UNKNOWN);
-                if (connectionStatus != StationData.RouteConnectionStatus.UNKNOWN)
+                boolean showUnavailableCheck = connectionStatus == StationData.RouteConnectionStatus.CONNECTED
+                    && station.isAdapterEndpoint()
+                    && ((StationView) buildingView).getEndpointAvailability(station) != TradeEndpointAvailability.OPEN;
+                boolean showStatusIcon = connectionStatus != StationData.RouteConnectionStatus.UNKNOWN;
+                statusIcon.setVisible(showStatusIcon);
+                if (showUnavailableCheck)
+                {
+                    statusIcon.setImage(ResourceLocation.fromNamespaceAndPath(MCTradePostMod.MODID,
+                        "textures/gui/icon_check_orange.png"), false);
+                }
+                else if (showStatusIcon)
                 {
                     statusIcon.setImage(ResourceLocation.fromNamespaceAndPath("minecolonies", connectionStatus == StationData.RouteConnectionStatus.CONNECTED
                         ? "textures/gui/research/icon_check.png"
@@ -218,6 +247,13 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
                 final ButtonImage refresh = wrapperBox.findPaneOfTypeByID(BUTTON_REFRESH_ROUTE, ButtonImage.class);
                 refresh.setImage(ResourceLocation.fromNamespaceAndPath(MCTradePostMod.MODID, "textures/gui/refresh.png"));
                 boolean attemptEnabled = ((StationView) buildingView).shouldAttemptConnection(station);
+                Button wake = wrapperBox.findPaneOfTypeByID(BUTTON_WAKE_ENDPOINT, Button.class);
+                boolean showWake = connectionStatus == StationData.RouteConnectionStatus.CONNECTED
+                    && station.isAdapterEndpoint() && attemptEnabled && ((StationView) buildingView).mayWake(station);
+                wake.setVisible(showWake);
+                status.setSize(showWake ? 121 : 126, status.getHeight());
+                PaneBuilders.tooltipBuilder().hoverPane(wake).build().setText(Component.translatable(
+                    "mctradepost.endpoint.wake.tooltip"));
                 refresh.setEnabled(moduleView.isStationmasterEmployed() && attemptEnabled);
                 PaneBuilders.tooltipBuilder().hoverPane(refresh).build().setText(Component.translatable(
                     !attemptEnabled
