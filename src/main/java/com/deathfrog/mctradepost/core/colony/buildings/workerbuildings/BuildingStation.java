@@ -140,6 +140,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     private static final String TAG_CONNECTION_CLOSEST = "closest";
     private static final String TAG_CONNECTION_PATH = "path";
     private static final String TAG_CONNECTION_ROUTE = "route";
+    private static final String TAG_CONNECTION_EXTERNAL_ANCHOR = "externalAnchor";
     private static final String TAG_CONNECTION_FAILURE = "failure";
     private static final String TAG_CONNECTION_DISCOVERY_FAILURES = "discovery_failures";
     private static final String TAG_CONNECTION_ATTEMPTS = "connection_attempts";
@@ -1010,6 +1011,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             {
                 tag.put(TAG_CONNECTION_ROUTE, writeRoute(route));
             }
+            if (result.externalAdmissionAnchor != null)
+            {
+                BlockPosUtil.write(tag, TAG_CONNECTION_EXTERNAL_ANCHOR, result.externalAdmissionAnchor);
+            }
 
             if (result.failureDiagnostic != null)
             {
@@ -1059,6 +1064,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             RouteFailureDiagnostic failure = readFailureDiagnostic(tag.getCompound(TAG_CONNECTION_FAILURE));
 
             RouteConnectionResult result = new RouteConnectionResult(connected, closest, route, lastChecked, failure);
+            if (tag.contains(TAG_CONNECTION_EXTERNAL_ANCHOR, Tag.TAG_COMPOUND))
+            {
+                result.externalAdmissionAnchor = BlockPosUtil.read(tag, TAG_CONNECTION_EXTERNAL_ANCHOR);
+            }
             result.setConsecutiveDiscoveryFailures(tag.getInt(TAG_CONNECTION_DISCOVERY_FAILURES));
             routeConnectionResults.put(stationData, result);
         }

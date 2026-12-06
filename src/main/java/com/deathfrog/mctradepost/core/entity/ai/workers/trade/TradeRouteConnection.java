@@ -193,52 +193,55 @@ public final class TradeRouteConnection
         boolean allowWater = source.getColony().getResearchManager().getResearchEffects()
             .getEffectStrength(MCTPResearchConstants.MARITIME_TRADE) > 0;
         RouteSearchContext context = new RouteSearchContext(loadChunks, allowWater);
-        context.logRouteStart(source, destination, sourceLevel, destinationLevel);
+        try (RouteChunkLoadContext ignored = context.chunkContext)
+        {
+            context.logRouteStart(source, destination, sourceLevel, destinationLevel);
 
-        RouteConnectionResult air = null;
-        if (sourceLevel.dimension().equals(destinationLevel.dimension()))
-        {
-            air = AirRouteConnection.findRoute(source, destination, allowWater, true, context.chunkContext);
-            context.considerFailure(air, 0, destination.getRouteStartPosition());
-        }
+            RouteConnectionResult air = null;
+            if (sourceLevel.dimension().equals(destinationLevel.dimension()))
+            {
+                air = AirRouteConnection.findRoute(source, destination, allowWater, true, context.chunkContext);
+                context.considerFailure(air, 0, destination.getRouteStartPosition());
+            }
 
-        RouteConnectionResult direct =
-            new RouteConnectionResult(false, sourceRoutePosition, null, source.getColony().getWorld().getGameTime());
-        if (sourceLevel.dimension().equals(destinationLevel.dimension()))
-        {
-            direct = context.tryModalSegment(sourceLevel, sourceRoutePosition, destinationRoutePosition);
-        }
+            RouteConnectionResult direct =
+                new RouteConnectionResult(false, sourceRoutePosition, null, source.getColony().getWorld().getGameTime());
+            if (sourceLevel.dimension().equals(destinationLevel.dimension()))
+            {
+                direct = context.tryModalSegment(sourceLevel, sourceRoutePosition, destinationRoutePosition);
+            }
 
-        if (air != null && air.isConnected() &&
-            (!direct.isConnected() || estimatedTravelCost(air.getRoute()) <= estimatedTravelCost(direct.getRoute())))
-        {
-            return finishRouteSearch(context, air, source, destination);
-        }
-        if (direct.isConnected())
-        {
+            if (air != null && air.isConnected() &&
+                (!direct.isConnected() || estimatedTravelCost(air.getRoute()) <= estimatedTravelCost(direct.getRoute())))
+            {
+                return finishRouteSearch(context, air, source, destination);
+            }
+            if (direct.isConnected())
+            {
+                return finishRouteSearch(context, direct, source, destination);
+            }
+            context.considerFailure(direct, 0, destinationRoutePosition);
+
+            ITradeCapable destinationBuilding = destination.getStation();
+            List<DimensionalLinkageRecord> sourceLinkages = installedValidLinkages(source);
+            List<DimensionalLinkageRecord> destinationLinkages = installedValidLinkages(destinationBuilding);
+            List<DimensionalLinkageRecord> combinedLinkages = combineLinkages(sourceLinkages, destinationLinkages);
+            context.logLinkages(sourceLinkages, destinationLinkages, combinedLinkages);
+            RouteConnectionResult routed = findLinkedRoute(sourceLevel,
+                sourceRoutePosition,
+                destinationLevel,
+                destinationRoutePosition,
+                sourceLinkages,
+                destinationLinkages,
+                combinedLinkages,
+                context);
+            if (routed != null && routed.isConnected())
+            {
+                return finishRouteSearch(context, routed, source, destination);
+            }
+
             return finishRouteSearch(context, direct, source, destination);
         }
-        context.considerFailure(direct, 0, destinationRoutePosition);
-
-        ITradeCapable destinationBuilding = destination.getStation();
-        List<DimensionalLinkageRecord> sourceLinkages = installedValidLinkages(source);
-        List<DimensionalLinkageRecord> destinationLinkages = installedValidLinkages(destinationBuilding);
-        List<DimensionalLinkageRecord> combinedLinkages = combineLinkages(sourceLinkages, destinationLinkages);
-        context.logLinkages(sourceLinkages, destinationLinkages, combinedLinkages);
-        RouteConnectionResult routed = findLinkedRoute(sourceLevel,
-            sourceRoutePosition,
-            destinationLevel,
-            destinationRoutePosition,
-            sourceLinkages,
-            destinationLinkages,
-            combinedLinkages,
-            context);
-        if (routed != null && routed.isConnected())
-        {
-            return finishRouteSearch(context, routed, source, destination);
-        }
-
-        return finishRouteSearch(context, direct, source, destination);
     }
 
     /** Calculates the route-selection cost without changing physical shipment distance. */
@@ -647,7 +650,6 @@ public final class TradeRouteConnection
             result.closestPoint = context.bestFailure.position().pos();
         }
         context.logRouteFinished(result, elapsedNanos);
-        context.chunkContext.close();
         return result;
     }
 

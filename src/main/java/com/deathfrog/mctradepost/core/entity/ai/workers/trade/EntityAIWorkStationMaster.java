@@ -95,6 +95,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     private StationData currentRemoteStation = null;
+    private boolean waitingForRouteCheck;
     private ExportData currentExport = null;
     private Integer currentFundRequest = null;
     private BlockPos currentTargetWalkingPosition = null;
@@ -581,6 +582,10 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             {
                 releasePaymentReservation(currentExport);
                 job.clearGasShortage();
+                if (destinationEndpoint == null && currentExport.getDestinationStationData().isAdapterEndpoint())
+                {
+                    return AIWorkerState.DECIDE;
+                }
                 currentRemoteStation = currentExport.getDestinationStationData();
                 tcr.setConnected(false);
                 building.putRouteConnectionResult(currentRemoteStation, tcr);
@@ -795,129 +800,105 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * Checks if the remote station is connected to the current station.
-     * If the remote station is connected, sets its route connection status
-     * to CONNECTED, otherwise sets it to DISCONNECTED.
+     * Checks the selected route and waits for any required external admission before committing its status.
      *
-     * @return IDLE state.
+     * @return the connection check state while waiting, or the track walking state when complete
      */
-    @SuppressWarnings("null")
     protected IAIState checkConnection()
     {
-        currentTargetWalkingPosition = null;
-
-        final StationData localCurrentRemoteStation = currentRemoteStation;
-
-        if (localCurrentRemoteStation != null)
+        if (waitingForRouteCheck)
         {
-            if (localCurrentRemoteStation.isAdapterEndpoint()
-                && !TradeEndpointRegistry.validateKnownEndpoint(localCurrentRemoteStation.getGlobalPosition()))
+            return StationMasterStates.CHECK_CONNECTION;
+        }
+        StationData selected = currentRemoteStation;
+        StationData remote = selected == null || !selected.isAdapterEndpoint() ? selected
+            : building.getStationAt(selected.getDimensionalPosition());
+        if (remote == null)
+        {
+            currentRemoteStation = null;
+            return StationMasterStates.WALK_THE_TRACK;
+        }
+
+        currentTargetWalkingPosition = null;
+        RouteConnectionResult cached = building.getRouteConnectionResult(remote);
+        boolean wasConnected = cached != null && cached.isConnected();
+        waitingForRouteCheck = true;
+        StationRouteCheck.check(building, remote, cached,
+            () -> worker.isAlive() && building.getStationmaster() == worker.getCitizenData()
+                && worker.getCitizenData().getJob() == job
+                && (!remote.isAdapterEndpoint() || building.getStationAt(remote.getDimensionalPosition()) == remote)
+                && building.getRouteConnectionResult(remote) == cached,
+            result -> finishConnectionCheck(remote, wasConnected, result));
+        if (waitingForRouteCheck && wasConnected && cached != null)
+        {
+            // An established route only waits for admission when its endpoint anchor changed.
+            cached.setConnected(false);
+            building.putRouteConnectionResult(remote, cached);
+        }
+        return waitingForRouteCheck ? StationMasterStates.CHECK_CONNECTION : StationMasterStates.WALK_THE_TRACK;
+    }
+
+    @SuppressWarnings("null")
+    private void finishConnectionCheck(StationData remote, boolean wasConnected, StationRouteCheck.Result check)
+    {
+        waitingForRouteCheck = false;
+        currentRemoteStation = null;
+        if (check.admission() == StationRouteCheck.Admission.MISSING_ENDPOINT)
+        {
+            net.minecraft.server.level.ServerLevel level = world.getServer().getLevel(remote.getDimension());
+            if (level != null && level.isLoaded(remote.getBuildingPosition())
+                && !TradeEndpointRegistry.validateKnownEndpoint(remote.getGlobalPosition()))
             {
-                currentRemoteStation = null;
-                return AIWorkerState.DECIDE;
-            }
-            boolean wasConnected = building.getRouteConnectionResult(localCurrentRemoteStation) != null
-                && building.getRouteConnectionResult(localCurrentRemoteStation).connected;
-            if (!building.shouldAttemptConnection(localCurrentRemoteStation))
-            {
-                currentRemoteStation = null;
-                return AIWorkerState.DECIDE;
-            }
-            RouteConnectionResult connectionResult = building.getRouteConnectionResult(localCurrentRemoteStation);
-
-            if (connectionResult == null || !connectionResult.connected)
-            {
-                RouteConnectionResult previousResult = connectionResult;
-                final boolean hasNoCachedResult = connectionResult == null;
-                TraceUtils.dynamicTrace(TRACE_STATION,
-                    () -> LOGGER.info("Colony {}: {} cached connection result. Checking connection to remote station: {} seeking endpoint: {}.",
-                        building.getColony().getID(),
-                        hasNoCachedResult ? "No" : "Disconnected",
-                        building.getRouteStartPosition(),
-                        localCurrentRemoteStation.getRouteStartPosition()));
-                connectionResult = TradeRouteConnection.findRoute(building, localCurrentRemoteStation, hasNoCachedResult);
-                connectionResult.recordDiscoveryOutcome(previousResult);
-                building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
-            }
-            else
-            {
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Cached connection found. Validating it.",  building.getColony().getID()));
-
-                boolean isValid = TradeRouteConnection.validateExistingRoute(world.getServer(), connectionResult);
-                isValid = isValid && (localCurrentRemoteStation.isAdapterEndpoint()
-                    ? AirRouteConnection.validateCachedExternalRoute(building, connectionResult.getRoute())
-                    : AirRouteConnection.validateCachedRoute(building,
-                        localCurrentRemoteStation.getStation(), connectionResult.getRoute()));
-
-                if (!isValid)
-                {
-                    warnAboutBrokenWaterRoute(connectionResult.getRoute());
-                }
-
-                if (isValid)
-                {
-                    selectRouteWalkingTarget(connectionResult);
-                }
-
-                connectionResult.setConnected(isValid);
-                building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
-            }
-
-            if (connectionResult.connected)
-            {
-                if (localCurrentRemoteStation.isAdapterEndpoint())
-                {
-                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
-                    StationData localStation = new StationData(building);
-                    
-                    if (endpoint == null || (!wasConnected && !endpoint.mayConnect(localStation)))
-                    {
-                        connectionResult.setConnected(false);
-                        building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
-                        if (endpoint != null)
-                        {
-                            endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.DISCONNECTED);
-                        }
-                    }
-                    else
-                    {
-                        endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.CONNECTED);
-                    }
-                }
-                if (connectionResult.connected)
-                {
-                    TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is connected!", building.getColony().getID(), localCurrentRemoteStation));
-
-                    AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(),
-                            player -> {
-                                if (player != null)
-                                {
-                                    MCTPAdvancementTriggers.COLONY_CONNECTED.get().trigger(player);
-                                }
-                            });
-                }
-            }
-            else
-            {
-                if (localCurrentRemoteStation.isAdapterEndpoint())
-                {
-                    ITradeEndpoint endpoint = localCurrentRemoteStation.getEndpoint();
-                    if (endpoint != null)
-                    {
-                        endpoint.onConnectionUpdated(new StationData(building), wasConnected
-                            ? TradeEndpointConnectionState.INVALIDATED : TradeEndpointConnectionState.DISCONNECTED);
-                    }
-                }
-                final RouteConnectionResult logResult = connectionResult;
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is NOT connected. Closest track found at {}", building.getColony().getID(), localCurrentRemoteStation, logResult.closestPoint));
+                return;
             }
         }
+
+        RouteConnectionResult result = check.route();
+        if (result == null)
+        {
+            return;
+        }
+
+        result.setConnected(check.connected());
+        result.lastChecked = world.getGameTime();
+        building.putRouteConnectionResult(remote, result);
+        if (result.isConnected() && check.validatedCache() && wasConnected)
+        {
+            selectRouteWalkingTarget(result);
+        }
+
+        if (!result.isConnected() && wasConnected)
+        {
+            warnAboutBrokenWaterRoute(result.getRoute());
+        }
+
+        if (remote.isAdapterEndpoint())
+        {
+            ITradeEndpoint endpoint = remote.getEndpoint();
+            if (endpoint != null)
+            {
+                endpoint.onConnectionUpdated(new StationData(building), result.isConnected()
+                    ? TradeEndpointConnectionState.CONNECTED : wasConnected
+                        ? TradeEndpointConnectionState.INVALIDATED : TradeEndpointConnectionState.DISCONNECTED);
+            }
+        }
+
+        TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Route check for {} connected={} admission={}.",
+            building.getColony().getID(), remote, result.isConnected(), check.admission()));
+
+        if (result.isConnected())
+        {
+            AdvancementUtils.TriggerAdvancementPlayersForColony(building.getColony(), player -> {
+                if (player != null)
+                {
+                    MCTPAdvancementTriggers.COLONY_CONNECTED.get().trigger(player);
+                }
+            });
+        }
         
-        currentRemoteStation = null;
         worker.getCitizenExperienceHandler().addExperience(BASE_XP_EXISTING_TRACK);
         incrementActionsDoneAndDecSaturation();
         StatsUtil.trackStat(building, TRACK_VALIDATIONS, 1);
-        return StationMasterStates.WALK_THE_TRACK;
     }
 
     /** Raises a rate-limited citizen interaction with the saved break interval of a surveyed shipping lane. */

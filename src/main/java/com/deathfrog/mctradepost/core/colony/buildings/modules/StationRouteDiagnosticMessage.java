@@ -19,7 +19,7 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionRes
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRouteConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationRouteCheck;
 import com.deathfrog.mctradepost.network.TradePathDebugPacket;
 import com.ldtteam.common.network.PlayMessageType;
 import com.minecolonies.api.colony.IColony;
@@ -152,40 +152,63 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
         reportExternalEndpoint(player, station, remote, endpoint, descriptor);
         reportProductionPolicy(player, station, remote);
 
-        RouteConnectionResult result = TradeRouteConnection.findRoute(station, remote, true);
+        sendLine(player, "Cached state before diagnostic: " + cachedDescription(cached));
+        StationRouteCheck.check(station, remote, cached,
+            () -> player.getServer() != null && player.getServer().getPlayerList().getPlayer(player.getUUID()) == player
+                && station.getColony().getPermissions().hasPermission(player, Action.MANAGE_HUTS)
+                && station.getStationAt(remote.getDimensionalPosition()) == remote
+                && station.getRouteConnectionResult(remote) == cached,
+            check -> {
+                if (player.getServer() != null && player.getServer().getPlayerList().getPlayer(player.getUUID()) == player)
+                {
+                    reportResult(player, remote, check);
+                }
+            });
+    }
+
+    @SuppressWarnings("null")
+    private static void reportResult(@Nonnull ServerPlayer player, StationData remote, StationRouteCheck.Result check)
+    {
+        RouteConnectionResult result = check.route();
+        if (result == null)
+        {
+            sendLine(player, "Route check: " + check.admission());
+            PacketDistributor.sendToPlayer(player, TradePathDebugPacket.clearOverlay());
+            return;
+        }
+
         TradeRoute route = result.getRoute();
-        ITradeEndpoint postSearchEndpoint = remote.getEndpoint();
+
+        if (route == null) return;
+
         boolean physicalConnected = result.isConnected() && route != null;
-        boolean endpointAdmitted = !remote.isAdapterEndpoint() ||
-            (postSearchEndpoint != null && postSearchEndpoint.mayConnect(new StationData(station)));
-        boolean productionConnected = physicalConnected && endpointAdmitted && stationmasterPresent && connectionEnabled;
+        String branch = check.validatedCache() ? "Cached validation" : "Route search";
 
         if (physicalConnected)
         {
-            sendLine(player, "Search result: connected=yes distance=" + result.getRouteDistance() + " modes=" + routeModes(route));
+            sendLine(player, branch + ": physicalRoute=yes distance=" + result.getRouteDistance() + " modes=" + routeModes(route));
             reportSegments(player, route);
             PacketDistributor.sendToPlayer(player, TradePathDebugPacket.show(route));
         }
         else
         {
-            sendLine(player, "Search result: connected=no " + failureDescription(result.failureDiagnostic));
+            sendLine(player, branch + ": physicalRoute=no " + failureDescription(result.failureDiagnostic));
             PacketDistributor.sendToPlayer(player, TradePathDebugPacket.clearOverlay());
         }
+
         if (remote.isAdapterEndpoint())
         {
-            sendLine(player, "External admission after search: endpointLive=" + yesNo(postSearchEndpoint != null) +
-                " mayConnect=" + yesNo(endpointAdmitted));
+            String mayConnect = switch (check.admission())
+            {
+                case ADMITTED -> YES;
+                case REFUSED -> NO;
+                case ADAPTER_ERROR -> "error";
+                default -> "not-called";
+            };
+            sendLine(player, "External admission: outcome=" + check.admission() + " mayConnect=" + mayConnect);
         }
-        sendLine(player, "Production-equivalent result: connected=" + yesNo(productionConnected) +
-            " temporaryChunkLoading=yes");
-        sendLine(player, "Cached state before diagnostic: " + cachedDescription(cached));
-        sendLine(player, "Interpretation: " + interpretation(cached,
-            physicalConnected,
-            endpointAdmitted,
-            stationmasterPresent,
-            connectionEnabled,
-            productionConnected));
-        sendLine(player, "Diagnostic completed without changing the cached connection or endpoint lifecycle.");
+
+        sendLine(player, "Production-equivalent result: connected=" + yesNo(check.connected()));
     }
 
     @SuppressWarnings("null")
@@ -203,8 +226,7 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
         String liveAnchor = endpoint == null ? UNAVAILABLE : endpoint.getRouteStartPosition().toShortString();
         sendLine(player, "External endpoint: catalogAnchor=" + catalogAnchor + " liveAnchor=" + liveAnchor +
             " anchorsAgree=" + yesNo(endpoint != null && descriptor != null &&
-                endpoint.getRouteStartPosition().equals(descriptor.routeAnchor())) + " open=" +
-            (endpoint == null ? "unknown" : yesNo(endpoint.isOpenForTrade())));
+                endpoint.getRouteStartPosition().equals(descriptor.routeAnchor())));
 
         MinecraftServer server = station.getColony().getWorld().getServer();
 
@@ -324,36 +346,6 @@ public final class StationRouteDiagnosticMessage extends AbstractBuildingServerM
         }
         return "connected=" + yesNo(cached.isConnected()) + " distance=" + cached.getRouteDistance() + " " +
             failureDescription(cached.failureDiagnostic);
-    }
-
-    private static String interpretation(RouteConnectionResult cached,
-        boolean physicalConnected,
-        boolean endpointAdmitted,
-        boolean stationmasterPresent,
-        boolean connectionEnabled,
-        boolean productionConnected)
-    {
-        if (!stationmasterPresent)
-        {
-            return "route processing is blocked because this station has no stationmaster.";
-        }
-        if (!connectionEnabled)
-        {
-            return "route processing is disabled for this destination row.";
-        }
-        if (physicalConnected && !endpointAdmitted)
-        {
-            return "the physical route connected, but the external endpoint admission gate rejected it.";
-        }
-        if (productionConnected && (cached == null || !cached.isConnected()))
-        {
-            return "the production-policy dry run connected while the cached state did not; investigate stationmaster scheduling or post-search cache handling.";
-        }
-        if (!physicalConnected)
-        {
-            return "production route discovery itself failed; use the reported frontier and policy values to isolate the unavailable leg.";
-        }
-        return "the dry run agrees with the cached connected state.";
     }
 
     private static String yesNo(boolean value)
