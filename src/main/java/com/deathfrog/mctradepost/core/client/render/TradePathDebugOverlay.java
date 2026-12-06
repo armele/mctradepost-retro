@@ -172,7 +172,7 @@ public final class TradePathDebugOverlay
      * @param type transport or transition type represented by the segment
      * @return a newly allocated array containing red, green, and blue values
      */
-    private static float[] color(com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute.SegmentType type)
+    private static float[] color(com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute.SegmentType type)
     {
         return switch (type)
         {

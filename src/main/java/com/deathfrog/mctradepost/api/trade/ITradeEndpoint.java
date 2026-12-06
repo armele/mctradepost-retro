@@ -28,7 +28,7 @@ public interface ITradeEndpoint
      */
     default TradeEndpointDescriptor getTradeEndpointDescriptor()
     {
-        return new TradeEndpointDescriptor(getTradeEndpointIdentity(), getRailStartPosition(),
+        return new TradeEndpointDescriptor(getTradeEndpointIdentity(), getRouteStartPosition(),
             getTradeEndpointDisplayName().getString(), getTradeEndpointType());
     }
 
@@ -184,9 +184,9 @@ public interface ITradeEndpoint
     /**
      * Returns the physical route-search starting position.
      *
-     * @return rail start position
+     * @return multimodal route start position
      */
-    BlockPos getRailStartPosition();
+    BlockPos getRouteStartPosition();
 
     /**
      * Reports whether this endpoint is staffed or otherwise open for trade.

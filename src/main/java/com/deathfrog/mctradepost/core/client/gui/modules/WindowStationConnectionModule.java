@@ -2,7 +2,6 @@ package com.deathfrog.mctradepost.core.client.gui.modules;
 
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 import javax.annotation.Nonnull;
 
@@ -10,17 +9,19 @@ import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.StationConnectionModuleView;
 import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.StationConnectionModuleView.LinkageViewData;
 import com.deathfrog.mctradepost.api.items.datacomponent.DimensionalLinkageRecord;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointAvailability;
 import com.deathfrog.mctradepost.api.colony.buildings.views.StationView;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage.LinkageAction;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationConnectionAttemptMessage;
+import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteDiagnosticMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteRefreshMessage;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
 import com.deathfrog.mctradepost.item.DimensionalLinkageItem;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.FailureKind;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneBuilders;
 import com.ldtteam.blockui.controls.AbstractTextBuilder;
@@ -34,6 +35,8 @@ import com.ldtteam.blockui.views.ScrollingList;
 import com.minecolonies.api.colony.buildings.views.IBuildingView;
 import com.minecolonies.core.client.gui.AbstractModuleWindow;
 import net.minecraft.network.chat.Component;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 
@@ -47,6 +50,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
     private static final String TEXTURE_CHECKED = "minecolonies:textures/gui/builderhut/builder_button_mini_check.png";
     private static final String TEXTURE_UNCHECKED = "minecolonies:textures/gui/builderhut/builder_button_mini.png";
     private static final String IMAGE_HELP = "help";
+    private static final String TOOLTIP_LINE_BREAK = "\n";
     private static final String STATIONCONNECTION_WINDOW_RESOURCE_SUFFIX = "gui/layouthuts/layoutstationconnection.xml";
     private Map<DimPos, StationData> stations = null;
     IBuildingView buildingView = null;
@@ -85,6 +89,11 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         }
 
         final StationData destination = stations.values().toArray(new StationData[0])[row];
+        if (Screen.hasShiftDown())
+        {
+            new StationRouteDiagnosticMessage(buildingView, destination).sendToServer();
+            return;
+        }
         button.disable();
         new StationRouteRefreshMessage(buildingView, destination).sendToServer();
     }
@@ -99,7 +108,10 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         }
         StationData station = stations.values().toArray(new StationData[0])[row];
 
-        if (station == null) return;
+        if (station == null)
+        {
+            return;
+        }
 
         StationView stationView = (StationView) buildingView;
         boolean enabled = !stationView.shouldAttemptConnection(station);
@@ -175,7 +187,10 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
 
                 final StationData station = stations.values().toArray(new StationData[0])[index];
 
-                if (station == null) return;
+                if (station == null)
+                {
+                    return;
+                }
 
                 final Box wrapperBox = rowPane.findPaneOfTypeByID("stationx", Box.class);
                 wrapperBox.setPosition(wrapperBox.getX(), wrapperBox.getY());
@@ -186,13 +201,13 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
 
                 final Text status = wrapperBox.findPaneOfTypeByID("status", Text.class);
                 final Image statusIcon = wrapperBox.findPaneOfTypeByID("connectionIcon", Image.class);
-                StationData.TrackConnectionStatus connectionStatus = ((StationView) buildingView).stationConnectionStatus(station);
+                StationData.RouteConnectionStatus connectionStatus = ((StationView) buildingView).stationConnectionStatus(station);
                 Component statusText = connectionStatusText((StationView) buildingView, station, connectionStatus);
                 status.setText(statusText);
-                statusIcon.setVisible(connectionStatus != StationData.TrackConnectionStatus.UNKNOWN);
-                if (connectionStatus != StationData.TrackConnectionStatus.UNKNOWN)
+                statusIcon.setVisible(connectionStatus != StationData.RouteConnectionStatus.UNKNOWN);
+                if (connectionStatus != StationData.RouteConnectionStatus.UNKNOWN)
                 {
-                    statusIcon.setImage(ResourceLocation.fromNamespaceAndPath("minecolonies", connectionStatus == StationData.TrackConnectionStatus.CONNECTED
+                    statusIcon.setImage(ResourceLocation.fromNamespaceAndPath("minecolonies", connectionStatus == StationData.RouteConnectionStatus.CONNECTED
                         ? "textures/gui/research/icon_check.png"
                         : "textures/gui/research/icon_cancel.png"), false);
                 }
@@ -222,15 +237,11 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
     }
 
     /** Builds the status label and its ordered, distinct transport-mode and dimension summary. */
-    private static Component connectionStatusText(StationView stationView, @Nonnull StationData station, StationData.TrackConnectionStatus status)
+    private static Component connectionStatusText(StationView stationView, @Nonnull StationData station, StationData.RouteConnectionStatus status)
     {
-        if (!stationView.isEndpointOpen(station))
+        if (status != StationData.RouteConnectionStatus.CONNECTED)
         {
-            return Component.translatable("mctradepost.endpoint.closed");
-        }
-        if (status != StationData.TrackConnectionStatus.CONNECTED)
-        {
-            if (status == StationData.TrackConnectionStatus.UNKNOWN)
+            if (status == StationData.RouteConnectionStatus.UNKNOWN)
             {
                 return Component.literal(status.toString() + "");
             }
@@ -240,15 +251,17 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
                 : Component.literal(failureLocation(failure));
         }
 
-        List<TrackRoute.SegmentType> modes = stationView.stationConnectionModes(station);
+        List<TradeRoute.SegmentType> modes = stationView.stationConnectionModes(station);
 
-        List<String> summaryParts = modes.stream()
-            .map(WindowStationConnectionModule::modeName)
-            .collect(Collectors.toList());
-
-        summaryParts.addAll(stationView.stationConnectionDimensions(station).stream()
-            .map(WindowStationConnectionModule::dimensionName)
-            .toList());
+        List<String> summaryParts = new java.util.ArrayList<>();
+        for (TradeRoute.SegmentType mode : modes)
+        {
+            summaryParts.add(modeName(mode));
+        }
+        for (ResourceLocation dimension : stationView.stationConnectionDimensions(station))
+        {
+            summaryParts.add(dimensionName(dimension));
+        }
 
         if (summaryParts.isEmpty())
         {
@@ -264,12 +277,44 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         return Component.translatableWithFallback(dimension.toLanguageKey("dimension"), dimension.getPath()).getString();
     }
 
+    @SuppressWarnings("null")
     private static Component connectionTooltipText(StationView stationView, @Nonnull StationData station,
-        StationData.TrackConnectionStatus status, Component statusText)
+        StationData.RouteConnectionStatus status, Component statusText)
     {
-        if (status != StationData.TrackConnectionStatus.DISCONNECTED)
+        Component routeTooltip = routeTooltipText(stationView, station, status, statusText);
+        if (!station.isAdapterEndpoint())
         {
-            return status == StationData.TrackConnectionStatus.UNKNOWN
+            return routeTooltip;
+        }
+
+        TradeEndpointAvailability availability = stationView.getEndpointAvailability(station);
+        Component availabilityTooltip = Component.translatable(availabilityTooltipKey(availability));
+        MutableComponent tooltip = routeTooltip.copy().append(TOOLTIP_LINE_BREAK).append(availabilityTooltip);
+        if (availability == TradeEndpointAvailability.UNAVAILABLE && status != StationData.RouteConnectionStatus.CONNECTED)
+        {
+            tooltip.append(TOOLTIP_LINE_BREAK).append(Component.translatable("mctradepost.endpoint.availability.unavailable_hint"));
+        }
+        return tooltip;
+    }
+
+    /** Returns the localization key for an external endpoint's synchronized availability. */
+    private static String availabilityTooltipKey(TradeEndpointAvailability availability)
+    {
+        return switch (availability)
+        {
+            case OPEN -> "mctradepost.endpoint.availability.open";
+            case CLOSED -> "mctradepost.endpoint.availability.closed";
+            case UNAVAILABLE -> "mctradepost.endpoint.availability.unavailable";
+        };
+    }
+
+    /** Builds the existing route-specific tooltip shared by native and externally registered endpoints. */
+    private static Component routeTooltipText(StationView stationView, @Nonnull StationData station,
+        StationData.RouteConnectionStatus status, Component statusText)
+    {
+        if (status != StationData.RouteConnectionStatus.DISCONNECTED)
+        {
+            return status == StationData.RouteConnectionStatus.UNKNOWN
                 ? statusText
                 : Component.literal(status + (statusText.getString().isEmpty() ? "" : " " + statusText.getString()));
         }
@@ -299,7 +344,7 @@ public class WindowStationConnectionModule extends AbstractModuleWindow<StationC
         return dimension.equals(Level.OVERWORLD.location()) ? position + "" : dimensionName(dimension) + ": " + position;
     }
 
-    private static String modeName(TrackRoute.SegmentType mode)
+    private static String modeName(TradeRoute.SegmentType mode)
     {
         return switch (mode)
         {

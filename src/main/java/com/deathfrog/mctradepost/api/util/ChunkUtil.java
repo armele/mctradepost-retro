@@ -17,8 +17,8 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 public class ChunkUtil
 {
     @SuppressWarnings("null")
-    @Nonnull public static final TicketType<ChunkPos> RAIL_TICKET =
-        TicketType.create("track_search", Comparator.comparingLong(ChunkPos::toLong), 2);
+    @Nonnull public static final TicketType<ChunkPos> ROUTE_SEARCH_TICKET =
+        TicketType.create("route_search", Comparator.comparingLong(ChunkPos::toLong), 2);
 
     @SuppressWarnings("null")
     @Nonnull public static final TicketType<ChunkPos> OUTPOST_TICKET =

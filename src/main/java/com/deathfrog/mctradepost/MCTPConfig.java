@@ -4,7 +4,7 @@ import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 import com.deathfrog.mctradepost.network.ConfigurationPacket;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -230,7 +230,7 @@ public class MCTPConfig
     /** 
      * Returns the configured shipment-speed factor for a route segment without affecting route selection distance. 
      */
-    public static double getTradeSpeedMultiplier(TrackRoute.SegmentType type)
+    public static double getTradeSpeedMultiplier(TradeRoute.SegmentType type)
     {
         return switch (type)
         {

@@ -20,7 +20,7 @@ import net.minecraft.world.level.Level;
  * transport mode at docks and interchanges, disappear during a dimensional transfer, and reappear in the destination dimension with
  * the correct local path.
  */
-public class TrackRoute
+public final class TradeRoute
 {
     /**
      * Type of route segment.
@@ -207,7 +207,10 @@ public class TrackRoute
             }
             if (type == SegmentType.AIR_TRANSIT)
             {
-                if (path.size() < 2) return 0;
+                if (path.size() < 2)
+                {
+                    return 0;
+                }
                 long dx = (long) path.getLast().getX() - path.getFirst().getX();
                 long dz = (long) path.getLast().getZ() - path.getFirst().getZ();
                 return Math.max(1, (int) Math.ceil(Math.sqrt((double) dx * dx + (double) dz * dz)));
@@ -227,9 +230,15 @@ public class TrackRoute
      *
      * @param segments route segments in travel order
      */
-    public TrackRoute(List<Segment> segments)
+    public TradeRoute(List<Segment> segments)
     {
         this.segments = Collections.unmodifiableList(new ArrayList<>(segments));
+    }
+
+    /** @return an empty route for a disconnected result */
+    public static TradeRoute empty()
+    {
+        return new TradeRoute(List.of());
     }
 
     /**
@@ -239,9 +248,9 @@ public class TrackRoute
      * @param path ordered rail path
      * @return single-segment rail route
      */
-    public static TrackRoute singleDimension(@Nonnull ResourceKey<Level> dimension, @Nonnull List<BlockPos> path)
+    public static TradeRoute singleDimension(@Nonnull ResourceKey<Level> dimension, @Nonnull List<BlockPos> path)
     {
-        return new TrackRoute(List.of(Segment.rail(dimension, path)));
+        return new TradeRoute(List.of(Segment.rail(dimension, path)));
     }
 
     /**
@@ -373,7 +382,7 @@ public class TrackRoute
      * @return reversed route
      */
     @SuppressWarnings("null")
-    public TrackRoute reversed()
+    public TradeRoute reversed()
     {
         List<Segment> reversed = new ArrayList<>();
         for (int i = segments.size() - 1; i >= 0; i--)
@@ -406,6 +415,6 @@ public class TrackRoute
                 reversed.add(Segment.traversable(segment.type(), segment.dimension(), path));
             }
         }
-        return new TrackRoute(reversed);
+        return new TradeRoute(reversed);
     }
 }

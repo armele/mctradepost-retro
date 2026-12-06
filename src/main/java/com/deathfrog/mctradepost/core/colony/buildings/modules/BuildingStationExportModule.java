@@ -30,9 +30,8 @@ import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.AirRouteConnection;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.EntityAIWorkStationMaster;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRouteConnection;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import com.minecolonies.api.colony.buildings.modules.AbstractBuildingModule;
@@ -166,7 +165,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             ItemStorage itemStorage = new ItemStorage(itemStack, quantity);
             int cost = compoundNBT.getInt(TAG_COST);
             int shipDistance = compoundNBT.getInt(TAG_SHIP_DISTANCE);
-            int trackDistance = compoundNBT.getInt(TAG_TRACK_DISTANCE);
+            int routeDistance = compoundNBT.getInt(TAG_TRACK_DISTANCE);
             int lastShipDay = compoundNBT.getInt(TAG_LAST_SHIP_DAY);
             int shipmentCountdown = compoundNBT.getInt(TAG_SHIPMENT_COUNTDOWN);
             boolean nsf = compoundNBT.getBoolean(TAG_NSF);
@@ -196,7 +195,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             if (station != null)
             {
                 ExportData exportData = new ExportData(shipmentId, sourceStation, station, itemStorage, cost, reverse);
-                exportData.setTrackDistance(trackDistance);
+                exportData.setRouteDistance(routeDistance);
                 exportData.setLastShipDay(lastShipDay);
                 exportData.setShipDistance(shipDistance);
                 exportData.setInsufficientFunds(nsf);
@@ -253,6 +252,10 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                     }
                 }
                 exportData.setTransportModes(transportModes);
+                if (reverse || exportData.isExternalSourcePurchase())
+                {
+                    exportData.setGasCharged(compoundNBT.getBoolean(TAG_GAS_CHARGED));
+                }
                 if (reverse)
                 {
                     ExportData.ReturnShipmentState state = shipDistance >= 0
@@ -271,7 +274,6 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
                     }
                     exportData.setReturnShipmentState(state);
                     exportData.setLaunchDelay(compoundNBT.getInt(TAG_LAUNCH_DELAY));
-                    exportData.setGasCharged(compoundNBT.getBoolean(TAG_GAS_CHARGED));
                     if (compoundNBT.contains(TAG_RETURN_WAIT_REASON))
                     {
                         try
@@ -326,7 +328,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             compoundNBT.putInt(TAG_COST, exportData.getCost());
             compoundNBT.putInt(ExportData.TAG_QUANTITY, exportData.getQuantity());
             compoundNBT.putInt(TAG_SHIP_DISTANCE, exportData.getShipDistance());
-            compoundNBT.putInt(TAG_TRACK_DISTANCE, exportData.getTrackDistance());
+            compoundNBT.putInt(TAG_TRACK_DISTANCE, exportData.getRouteDistance());
             compoundNBT.putInt(TAG_LAST_SHIP_DAY, exportData.getLastShipDay());
             compoundNBT.putBoolean(TAG_NSF, exportData.isInsufficientFunds());
             compoundNBT.putInt(TAG_SHIPMENT_COUNTDOWN, exportData.getShipmentCountdown());
@@ -358,6 +360,10 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             if (exportData.getSourceStationData() != null)
             {
                 compoundNBT.put(TAG_SOURCE_STATION, exportData.getSourceStationData().toNBT());
+            }
+            if (exportData.isExternalSourcePurchase())
+            {
+                compoundNBT.putBoolean(TAG_GAS_CHARGED, exportData.isGasCharged());
             }
             if (exportData.isReverse() && exportData.getReturnShipmentState() != null)
             {
@@ -403,7 +409,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             buf.writeInt(exportData.getCost());
             buf.writeInt(exportData.getQuantity());
             buf.writeInt(exportData.getShipDistance());
-            buf.writeInt(exportData.getTrackDistance());
+            buf.writeInt(exportData.getRouteDistance());
             buf.writeInt(exportData.getLastShipDay());
             buf.writeBoolean(exportData.isInsufficientFunds());
             buf.writeInt(exportData.getShipmentCountdown());
@@ -889,7 +895,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             if (shipDistance >= 0)
             { 
                 // Check for completion before the next move.
-                if (shipDistance >= exportData.getTrackDistance())
+                if (shipDistance >= exportData.getRouteDistance())
                 {
                     BuildingStation station = (BuildingStation) building;
 
@@ -930,7 +936,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
 
                 exportData.setShipDistance(shipDistance);
 
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} - Shipment in transit of {} {} for {} at {} of {}", colony.getID(), exportData.getQuantity(),  exportData.getTradeItem().getItem(), exportData.getCost(), exportData.getShipDistance(), exportData.getTrackDistance()));
+                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} - Shipment in transit of {} {} for {} at {} of {}", colony.getID(), exportData.getQuantity(),  exportData.getTradeItem().getItem(), exportData.getCost(), exportData.getShipDistance(), exportData.getRouteDistance()));
             }
             else
             {
@@ -1020,8 +1026,23 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
         }
         ITradeEndpoint source = sourceData.getEndpoint();
         BuildingStation station = (BuildingStation) building;
-        TrackConnectionResult connection = station.getTrackConnectionResult(sourceData);
+        RouteConnectionResult connection = station.getRouteConnectionResult(sourceData);
         if (source == null || !source.isOpenForTrade() || connection == null || !connection.isConnected())
+        {
+            return;
+        }
+
+        if (!AirRouteConnection.canLaunchExternal(station, connection.getRoute(), true))
+        {
+            return;
+        }
+
+        net.minecraft.server.level.ServerLevel serverLevel =
+            (net.minecraft.server.level.ServerLevel) station.getColony().getWorld();
+        int gasCost = roundTripGasCost(AirRouteConnection.liftingGasCost(connection.getRoute()));
+        MooringBayBlockEntity fundingBay = AirRouteConnection.departureBay(serverLevel, connection.getRoute());
+        if (!shipment.isGasCharged() && gasCost > 0
+            && (fundingBay == null || fundingBay.drainGas(gasCost, true) < gasCost))
         {
             return;
         }
@@ -1087,8 +1108,21 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
             markDirty();
         }
 
+        if (!shipment.isGasCharged() && gasCost > 0)
+        {
+            int gasDebited = fundingBay == null ? 0 : fundingBay.drainGas(gasCost, false);
+            if (gasDebited < gasCost)
+            {
+                return;
+            }
+            station.getModule(BuildingModules.STATS_MODULE)
+                .incrementBy(EntityAIWorkStationMaster.LIFTING_GAS_USED, gasDebited);
+            shipment.setGasCharged(true);
+            markDirty();
+        }
+
         shipment.snapshotTransportModes(connection.getRoute());
-        shipment.setTrackDistance(connection.getRouteDistance());
+        shipment.setRouteDistance(connection.getRouteDistance());
         shipment.setShipDistance(0);
         shipment.setLastShipDay(station.getColony().getDay());
         shipment.spawnCartForTrade(connection.getRoute());
@@ -1185,13 +1219,13 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
         }
 
         BuildingStation owner = (BuildingStation) building;
-        TrackPathConnection.TrackConnectionResult connection = owner.getTrackConnectionResult(sourceData);
+        RouteConnectionResult connection = owner.getRouteConnectionResult(sourceData);
         if (connection == null || !connection.isConnected())
         {
-            connection = TrackRouteConnection.findRoute(owner, sourceData, true);
+            connection = TradeRouteConnection.findRoute(owner, sourceData, true);
             if (connection != null)
             {
-                owner.putTrackConnectionResult(sourceData, connection);
+                owner.putRouteConnectionResult(sourceData, connection);
             }
             if (connection == null || !connection.isConnected())
             {
@@ -1204,15 +1238,13 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
 
         net.minecraft.server.level.ServerLevel serverLevel =
             (net.minecraft.server.level.ServerLevel) building.getColony().getWorld();
-        boolean routeValid = connection.getRoute() == null
-            ? TrackPathConnection.validateExistingPath(serverLevel, connection)
-            : TrackRouteConnection.validateExistingRoute(serverLevel.getServer(), connection);
+        boolean routeValid = TradeRouteConnection.validateExistingRoute(serverLevel.getServer(), connection);
         if (!routeValid)
         {
-            TrackPathConnection.TrackConnectionResult replacement = TrackRouteConnection.findRoute(owner, sourceData, true);
+            RouteConnectionResult replacement = TradeRouteConnection.findRoute(owner, sourceData, true);
             if (replacement != null)
             {
-                owner.putTrackConnectionResult(sourceData, replacement);
+                owner.putRouteConnectionResult(sourceData, replacement);
             }
             if (replacement == null || !replacement.isConnected())
             {
@@ -1257,7 +1289,7 @@ public class BuildingStationExportModule extends AbstractBuildingModule implemen
 
         exportData.setGasCharged(true);
         exportData.setReturnWaitReason(ExportData.ReturnWaitReason.NONE);
-        exportData.setTrackDistance(connection.getRouteDistance());
+        exportData.setRouteDistance(connection.getRouteDistance());
         exportData.setShipDistance(0);
         exportData.setReturnShipmentState(ExportData.ReturnShipmentState.IN_TRANSIT);
         exportData.setLastShipDay(building.getColony().getDay());

@@ -23,7 +23,7 @@ import net.minecraft.tags.FluidTags;
  */
 public final class ModalPathConnection
 {
-    private static final int MAX_VISITED = 200_000;
+    public static final int MAX_VISITED = 10_000;
 
     private ModalPathConnection()
     {}
@@ -44,16 +44,21 @@ public final class ModalPathConnection
      * @param level level containing the route
      * @param start first position in the requested route
      * @param end   final position in the requested route
+     * @param chunkContext route-scoped chunk-loading context
      * @return completed path and bounded-search diagnostic state
      */
-    public static SearchResult roadSearch(ServerLevel level, @Nonnull BlockPos start, @Nonnull BlockPos end)
+    public static SearchResult roadSearch(ServerLevel level,
+        @Nonnull BlockPos start,
+        @Nonnull BlockPos end,
+        RouteChunkLoadContext chunkContext)
     {
         return search(level,
             start,
             end,
             10_000,
             true,
-            (world, pos) -> pos != null && world.getBlockState(pos).is(ModTags.BLOCKS.TRADE_ROADS_TAG));
+            (world, pos) -> pos != null && world.getBlockState(pos).is(ModTags.BLOCKS.TRADE_ROADS_TAG),
+            chunkContext);
     }
 
     /**
@@ -80,7 +85,7 @@ public final class ModalPathConnection
      * @return {@code true} when the segment is non-empty, has a supported type, and every loaded interior position remains valid
      */
     @SuppressWarnings("null")
-    public static boolean validate(ServerLevel level, TrackRoute.Segment segment)
+    public static boolean validate(ServerLevel level, TradeRoute.Segment segment)
     {
         if (segment.path().isEmpty()) return false;
 
@@ -116,7 +121,8 @@ public final class ModalPathConnection
         @Nonnull BlockPos end,
         int maxDistance,
         boolean slopes,
-        BiPredicate<ServerLevel, BlockPos> traversable)
+        BiPredicate<ServerLevel, BlockPos> traversable,
+        RouteChunkLoadContext chunkContext)
     {
         Queue<BlockPos> queue = new ArrayDeque<>();
         Map<BlockPos, BlockPos> parent = new HashMap<>();
@@ -158,7 +164,8 @@ public final class ModalPathConnection
                     queue,
                     visited,
                     parent,
-                    distance);
+                    distance,
+                    chunkContext);
                 if (slopes)
                 {
                     enqueue(level,
@@ -171,7 +178,8 @@ public final class ModalPathConnection
                         queue,
                         visited,
                         parent,
-                        distance);
+                        distance,
+                        chunkContext);
                     enqueue(level,
                         current.relative(direction).below(),
                         current,
@@ -182,7 +190,8 @@ public final class ModalPathConnection
                         queue,
                         visited,
                         parent,
-                        distance);
+                        distance,
+                        chunkContext);
                 }
             }
         }
@@ -192,7 +201,7 @@ public final class ModalPathConnection
     /**
      * Adds a neighboring position to a breadth-first search when it is loaded, traversable, and not already discovered.
      */
-    private static void enqueue(ServerLevel level,
+    private static void enqueue(@Nonnull ServerLevel level,
         @Nonnull BlockPos next,
         @Nonnull BlockPos from,
         int currentDistance,
@@ -202,10 +211,14 @@ public final class ModalPathConnection
         Queue<BlockPos> queue,
         Set<BlockPos> visited,
         Map<BlockPos, BlockPos> parent,
-        Map<BlockPos, Integer> distance)
+        Map<BlockPos, Integer> distance,
+        RouteChunkLoadContext chunkContext)
     {
         int nextDistance = currentDistance + 1;
-        if (nextDistance > maxDistance || visited.contains(next) || !level.isLoaded(next)) return;
+        if (nextDistance > maxDistance || visited.contains(next) || !chunkContext.ensureLoaded(level, next))
+        {
+            return;
+        }
         if (!next.equals(end) && !traversable.test(level, next)) return;
         BlockPos immutable = next.immutable();
         if (distance.putIfAbsent(immutable, nextDistance) == null)

@@ -5,8 +5,8 @@ import java.util.Map;
 
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.mojang.brigadier.context.CommandContext;
@@ -48,7 +48,7 @@ public class CommandStationRoutes extends AbstractCommands
             return 0;
         }
 
-        Map<StationData, TrackConnectionResult> results = station.getConnectionResults();
+        Map<StationData, RouteConnectionResult> results = station.getConnectionResults();
         if (results.isEmpty())
         {
             source.sendSuccess(() -> Component.literal("No cached station routes found."), false);
@@ -56,11 +56,11 @@ public class CommandStationRoutes extends AbstractCommands
         }
 
         source.sendSuccess(() -> Component.literal("Cached station routes: " + results.size()), false);
-        for (Map.Entry<StationData, TrackConnectionResult> entry : results.entrySet())
+        for (Map.Entry<StationData, RouteConnectionResult> entry : results.entrySet())
         {
             StationData stationData = entry.getKey();
-            TrackConnectionResult result = entry.getValue();
-            TrackRoute route = result == null ? null : result.getRoute();
+            RouteConnectionResult result = entry.getValue();
+            TradeRoute route = result == null ? null : result.getRoute();
 
             source.sendSuccess(() -> Component.literal(stationData.toString()), false);
             if (result == null)
@@ -80,12 +80,12 @@ public class CommandStationRoutes extends AbstractCommands
                 continue;
             }
 
-            List<TrackRoute.Segment> segments = route.segments();
+            List<TradeRoute.Segment> segments = route.segments();
             for (int i = 0; i < segments.size(); i++)
             {
-                TrackRoute.Segment segment = segments.get(i);
+                TradeRoute.Segment segment = segments.get(i);
                 int index = i + 1;
-                if (segment.type() == TrackRoute.SegmentType.TRANSFER)
+                if (segment.type() == TradeRoute.SegmentType.TRANSFER)
                 {
                     source.sendSuccess(() -> Component.literal("    [" + index + "] TRANSFER " +
                         segment.transferFrom().shortDescription() + " -> " + segment.transferTo().shortDescription()), false);

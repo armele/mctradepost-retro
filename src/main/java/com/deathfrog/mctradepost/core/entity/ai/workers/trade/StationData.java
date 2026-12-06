@@ -36,7 +36,7 @@ public class StationData
             -1,
             BlockPos.ZERO);
 
-    public enum TrackConnectionStatus
+    public enum RouteConnectionStatus
     {
         CONNECTED, DISCONNECTED, UNKNOWN
     }
@@ -234,16 +234,16 @@ public class StationData
     }
 
     /**
-     * Retrieves the BlockPos of the starting point of the track associated with this station.
+     * Retrieves the physical multimodal route endpoint associated with this station.
      * 
-     * @return the BlockPos of the track associated with this station.
+     * @return route-search starting position
      */
-    public BlockPos getRailStartPosition()
+    public BlockPos getRouteStartPosition()
     {
         ITradeEndpoint building = getEndpoint();
         if (building != null)
         {
-            return building.getRailStartPosition();
+            return building.getRouteStartPosition();
         }
         if (isAdapterEndpoint())
         {
@@ -257,9 +257,9 @@ public class StationData
     }
 
     /**
-     * Serializes the station data to NBT. The tag contains the following information: - The track connection status, which is one of
+     * Serializes the station data to NBT. The tag contains the following information: - The route connection status, which is one of
      * CONNECTED, DISCONNECTED, or UNKNOWN. - The position of the station, as a set of integers containing the x, y, and z coordinates
-     * of the station's block position. - The game time at which the track connection status was last updated, in milliseconds.
+     * of the station's block position. - The game time at which the route connection status was last updated, in milliseconds.
      *
      * @return the serialized NBT tag.
      */
@@ -278,9 +278,9 @@ public class StationData
     }
 
     /**
-     * Deserializes the station data from NBT. The tag is expected to contain the following information: - The track connection status,
+     * Deserializes the station data from NBT. The tag is expected to contain the following information: - The route connection status,
      * which is one of CONNECTED, DISCONNECTED, or UNKNOWN, as a string. - The position of the station, as a set of integers containing
-     * the x, y, and z coordinates of the station's block position. - The game time at which the track connection status was last
+     * the x, y, and z coordinates of the station's block position. - The game time at which the route connection status was last
      * updated, in milliseconds.
      *
      * @param tag   The tag containing the serialized station data.

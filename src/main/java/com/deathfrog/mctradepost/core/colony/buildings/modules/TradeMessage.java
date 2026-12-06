@@ -190,8 +190,8 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
 
                 if (station.shouldAttemptConnection(remoteStationData) &&
                     remoteStationData.getStation() != null &&
-                    station.getTrackConnectionResult(remoteStationData) != null &&
-                    station.getTrackConnectionResult(remoteStationData).connected)
+                    station.getRouteConnectionResult(remoteStationData) != null &&
+                    station.getRouteConnectionResult(remoteStationData).connected)
                 {
                     ITradeCapable remoteStation = remoteStationData.getStation();
                     IColony colony = remoteStation.getColony();

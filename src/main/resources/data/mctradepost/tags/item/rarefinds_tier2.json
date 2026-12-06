@@ -247,6 +247,14 @@
     {
       "id": "sophisticatedstorage:copper_chest",
       "required": false
+    },
+    {
+      "id": "twilightforest:glass_sword",
+      "required": false
+    },
+    {
+      "id": "twilightforest:gold_minotaur_axe",
+      "required": false
     }
   ],
   "remove": [

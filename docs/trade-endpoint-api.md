@@ -5,12 +5,12 @@ MineColonies buildings and extend this contract; adapters do not implement `IBui
 
 ## Existing remote assumptions
 
-The pipeline previously resolved `StationData` spatially to an `ITradeCapable`, read its colony dimension and building/rail positions,
+The pipeline previously resolved `StationData` spatially to an `ITradeCapable`, read its colony dimension and building/route positions,
 read and wrote route results, inspected its import module, required an assigned citizen, counted and removed Trade Coins from combined
 building/worker inventory, inserted delivered cargo, invoked shipment callbacks, and marked state dirty. Arrival credited the sending
 station's existing inventory/economy, while `ExportData` and the station export module owned transit progress and persistence.
 
-The endpoint API replaces only those remote operations with identity/coordinates, open state, connection access, import validation,
+The endpoint API replaces only those remote operations with identity/coordinates, open state, import validation,
 idempotent payment reservation/commit/release, idempotent shipment acceptance, delivery notification, and dirty notification. It does
 not expose native building modules.
 
@@ -31,7 +31,7 @@ the same identity registers again. Registrations are cleared on server shutdown.
 Registration also makes the loaded endpoint visible to same-dimension native Trade Stations. Each station persists the endpoint as a
 known destination when it first discovers it, so the endpoint remains visible through later temporary unloads and `unregister` calls.
 Route discovery remains disabled until a player enables the endpoint on that station's connections screen. The station then evaluates
-the endpoint through the normal `TrackRouteConnection` search, so one endpoint may attach to multiple stations.
+the endpoint through the normal `TradeRouteConnection` search, so one endpoint may attach to multiple stations.
 When the block is permanently removed, call `TradeEndpointRegistry.withdraw` instead. Withdrawal cancels safe in-flight transactions
 and removes every attachment; it returns `false` while cargo has been accepted but settlement is incomplete, and the block removal must
 be deferred until a later retry succeeds.
@@ -47,19 +47,26 @@ the adapter.
 Native stations provide the same idempotency through a persisted transaction ledger. Completed and released native tombstones are kept
 for seven colony days and capped at 512 terminal records; active reservations are never removed by the cap.
 
-## Route limitation
+## Route integration and limitations
 
-Adapters use the normal `TrackPathConnection`/`TrackRouteConnection` physical search from their supplied rail position. The first API
-version supports same-dimension physical routes. Native dimensional linkage and air-route behavior is unchanged; adapter endpoints do
-not expose native linkage or airship modules.
+Adapters supply a mode-neutral physical route anchor through `getRouteStartPosition()`. The native station owns route discovery and
+its `RouteConnectionResult` cache; successful discovery produces a canonical `TradeRoute`. Same-dimension adapter routes use the
+normal multimodal search and may contain rail, tagged road, and eligible charted-water segments, including dock and interchange
+handoffs. Rail and road discovery use the shared bounded, route-scoped chunk-loading policy.
+
+The first API version supports same-dimension physical routes for adapters, including AIR routes. An AIR connection uses a
+colony-owned Mooring Bay near the native station and a registered, sky-open Mooring Bay reachable from the adapter route anchor.
+Directional Route Surveys installed at the departure Bay authorize each direction independently, so bidirectional trade requires a
+survey in each Bay. Only the native sponsoring colony needs 3 if by Air research. The native-side Bay funds one-way native exports and
+the outbound-plus-return gas cost for external-source purchases. Adapters do not expose native dimensional-linkage modules.
 
 ## Minimal implementation outline
 
-An adapter exposes a stable `GlobalPos` from `getTradeEndpointIdentity()` and stores its rail position, offers, reservations, accepted
+An adapter exposes a stable `GlobalPos` from `getTradeEndpointIdentity()` and a physical route anchor from
+`getRouteStartPosition()`. It stores its offers, reservations, accepted
 transaction IDs, and settlement state in its own durable block-entity data. Its `acceptShipment` inserts cargo only when the UUID is new; `reservePayment`
 debits or escrows backing currency only when the UUID is new; `commitPayment` finalizes that escrow; and `releasePayment` refunds it.
-Connection-result methods may keep a small adapter-owned cache, although the sending native station remains the authoritative route
-cache used by dispatch.
+Adapters do not implement or duplicate the native route cache.
 
 The owning block entity should follow this lifecycle:
 
@@ -123,8 +130,8 @@ invalidated, and explicitly/permanently removed attachments. Callbacks may repea
 `unregister` is an unload signal and deliberately creates no permanent-disconnection callback. Explicit unlink and successful permanent
 `withdraw` report `REMOVED`, allowing an adapter to clear its selected station and admit another one.
 
-The native sending station remains the authoritative owner of route-cache data. The endpoint route-cache methods remain for source and
-binary compatibility with the in-progress API, but adapters do not need to duplicate the native route cache.
+The native sending station is the sole authoritative owner of route-cache data. `ITradeEndpoint` exposes no route-cache methods;
+`RouteConnectionResult` and `TradeRoute` are internal results consumed by the native station and shipment pipeline.
 
 ## External source offers
 

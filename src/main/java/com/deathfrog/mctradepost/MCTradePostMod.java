@@ -83,6 +83,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.PetMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ResortGuestMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationLinkageMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationConnectionAttemptMessage;
+import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteDiagnosticMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StationRouteRefreshMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.StewIngredientMessage;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ThriftShopMessage;
@@ -106,8 +107,8 @@ import com.deathfrog.mctradepost.core.entity.pets.scavenge.PetForagingJeiSyncPac
 import com.deathfrog.mctradepost.core.entity.pets.scavenge.FocusedForagingIndex;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import com.deathfrog.mctradepost.core.loot.ModLootModifiers;
 import com.deathfrog.mctradepost.core.network.messages.OutpostAssignMessage;
 import com.deathfrog.mctradepost.core.placementhandlers.OutpostPlacementHandler;
@@ -1637,6 +1638,7 @@ public class MCTradePostMod
             ResortGuestMessage.TYPE.register(registrar);
             StationLinkageMessage.TYPE.register(registrar);
             StationConnectionAttemptMessage.TYPE.register(registrar);
+            StationRouteDiagnosticMessage.TYPE.register(registrar);
             StationRouteRefreshMessage.TYPE.register(registrar);
             OutpostAssignMessage.TYPE.register(registrar);
             StewIngredientMessage.TYPE.register(registrar);
@@ -1937,10 +1939,10 @@ public class MCTradePostMod
          * @param pos broken track position
          * @return number of route results invalidated
          */
-        private static int invalidateCachedRoutes(final Map<StationData, TrackConnectionResult> results, final ServerLevel level, final BlockPos pos)
+        private static int invalidateCachedRoutes(final Map<StationData, RouteConnectionResult> results, final ServerLevel level, final BlockPos pos)
         {
             int invalidated = 0;
-            for (TrackConnectionResult result : results.values())
+            for (RouteConnectionResult result : results.values())
             {
                 if (result == null || !result.connected || !routeContains(result, level, pos))
                 {
@@ -1962,22 +1964,20 @@ public class MCTradePostMod
          * @param pos position to search for
          * @return true when the route includes the position in the same dimension
          */
-        private static boolean routeContains(final TrackConnectionResult result, final ServerLevel level, final BlockPos pos)
+        private static boolean routeContains(final RouteConnectionResult result, final ServerLevel level, final BlockPos pos)
         {
-            TrackRoute route = result.getRoute();
+            TradeRoute route = result.getRoute();
             if (route != null)
             {
-                for (TrackRoute.Segment segment : route.segments())
+                for (TradeRoute.Segment segment : route.segments())
                 {
                     if (segment.dimension().equals(level.dimension()) && segment.path() != null && segment.path().contains(pos))
                     {
                         return true;
                     }
                 }
-                return false;
             }
-
-            return result.path != null && result.path.contains(pos);
+            return false;
         }
 
         /**

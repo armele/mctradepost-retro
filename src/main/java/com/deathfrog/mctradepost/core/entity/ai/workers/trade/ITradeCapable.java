@@ -14,7 +14,6 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationImportModule;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModules;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -83,7 +82,7 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
      * @param endpoint destination identity
      * @return cached result, or {@code null} when it has not been checked
      */
-    @Nullable TrackConnectionResult getTrackConnectionResult(StationData endpoint);
+    @Nullable RouteConnectionResult getRouteConnectionResult(StationData endpoint);
 
     /** {@inheritDoc} */
     @Override

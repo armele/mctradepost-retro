@@ -31,9 +31,9 @@ import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteChunkLoadContext;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import com.google.common.collect.ImmutableList;
 import com.ldtteam.domumornamentum.block.IMateriallyTexturedBlock;
 import com.minecolonies.api.colony.requestsystem.token.IToken;
@@ -103,7 +103,7 @@ public class ExportData
     private int shipmentCountdown = -1;
     protected boolean reverse = false;
     private int shipDistance = -1;
-    private int trackDistance = -1;
+    private int routeDistance = -1;
     private int lastShipDay = -1;
     private boolean insufficientFunds = false;
     private boolean paymentReserved;
@@ -114,7 +114,7 @@ public class ExportData
     private boolean legacyPaymentDebited;
     private IToken<?> requestToken = null;
     private GhostCartEntity cart = null;
-    private TrackRoute activeRoute = null;
+    private TradeRoute activeRoute = null;
     private int activeRouteSegmentIndex = -1;
     private final Deque<VisualLeg> pendingVisualLegs = new ArrayDeque<>();
     private long nextVisualTransitionTick = Long.MAX_VALUE;
@@ -123,7 +123,7 @@ public class ExportData
     private boolean gasCharged;
     private ReturnWaitReason returnWaitReason;
 
-    private record VisualLeg(int segmentIndex, TrackRoute.Segment segment, int targetIndex, int durationTicks) { }
+    private record VisualLeg(int segmentIndex, TradeRoute.Segment segment, int targetIndex, int durationTicks) { }
 
 
 
@@ -181,7 +181,7 @@ public class ExportData
         this.sellerPaymentFailureWarned = false;
         this.transportModes = List.of();
         this.shipDistance = -1;
-        this.trackDistance = -1;
+        this.routeDistance = -1;
         this.lastShipDay = -1;
         this.shipmentCountdown = -1;
         this.insufficientFunds = false;
@@ -332,9 +332,9 @@ public class ExportData
      *
      * @param route committed shipment route, or {@code null} when unavailable
      */
-    public void snapshotTransportModes(@Nullable TrackRoute route)
+    public void snapshotTransportModes(@Nullable TradeRoute route)
     {
-        TrackRoute shipmentRoute = route != null && travelsRouteInReverse() ? route.reversed() : route;
+        TradeRoute shipmentRoute = route != null && travelsRouteInReverse() ? route.reversed() : route;
         transportModes = transportModesForRoute(shipmentRoute);
     }
 
@@ -345,12 +345,12 @@ public class ExportData
      * @return distinct modes and route transitions ordered by first use
      */
     @SuppressWarnings("null")
-    public static @Nonnull List<TradeTransportMode> transportModesForRoute(@Nullable TrackRoute route)
+    public static @Nonnull List<TradeTransportMode> transportModesForRoute(@Nullable TradeRoute route)
     {
         List<TradeTransportMode> modes = new ArrayList<>();
         if (route != null)
         {
-            for (TrackRoute.Segment segment : route.segments())
+            for (TradeRoute.Segment segment : route.segments())
             {
                 TradeTransportMode mode = publicTransportMode(segment.type());
                 if (mode != null && !modes.contains(mode))
@@ -396,25 +396,25 @@ public class ExportData
         return new TradeEndpointShipment(transactionId, source, tradeItem, cost, transportModes);
     }
 
-    private static @Nullable TradeTransportMode publicTransportMode(TrackRoute.SegmentType type)
+    private static @Nullable TradeTransportMode publicTransportMode(TradeRoute.SegmentType type)
     {
-        if (type == TrackRoute.SegmentType.RAIL)
+        if (type == TradeRoute.SegmentType.RAIL)
         {
             return TradeTransportMode.RAIL;
         }
-        if (type == TrackRoute.SegmentType.ROAD)
+        if (type == TradeRoute.SegmentType.ROAD)
         {
             return TradeTransportMode.ROAD;
         }
-        if (type == TrackRoute.SegmentType.WATER)
+        if (type == TradeRoute.SegmentType.WATER)
         {
             return TradeTransportMode.WATER;
         }
-        if (type == TrackRoute.SegmentType.AIR || type == TrackRoute.SegmentType.AIR_TRANSIT)
+        if (type == TradeRoute.SegmentType.AIR || type == TradeRoute.SegmentType.AIR_TRANSIT)
         {
             return TradeTransportMode.AIR;
         }
-        if (type == TrackRoute.SegmentType.TRANSFER)
+        if (type == TradeRoute.SegmentType.TRANSFER)
         {
             return TradeTransportMode.NETHER_PORTAL;
         }
@@ -629,9 +629,9 @@ public class ExportData
             return false;
         }
 
-        for (TrackRoute.Segment segment : activeRoute.segments())
+        for (TradeRoute.Segment segment : activeRoute.segments())
         {
-            if (segment.type() == TrackRoute.SegmentType.AIR)
+            if (segment.type() == TradeRoute.SegmentType.AIR)
             {
                 return true;
             }
@@ -746,11 +746,11 @@ public class ExportData
 
     public @Nullable GhostCartEntity spawnCartForTrade(ServerLevel level, List<BlockPos> path)
     {
-        return spawnVehicleForTrade(level, path, TrackRoute.SegmentType.RAIL, isReverse());
+        return spawnVehicleForTrade(level, path, TradeRoute.SegmentType.RAIL, isReverse());
     }
 
     @SuppressWarnings("null")
-    private @Nullable GhostCartEntity spawnVehicleForTrade(ServerLevel level, List<BlockPos> path, TrackRoute.SegmentType mode, boolean reverse)
+    private @Nullable GhostCartEntity spawnVehicleForTrade(ServerLevel level, List<BlockPos> path, TradeRoute.SegmentType mode, boolean reverse)
     {
         if (path == null || path.isEmpty()) 
         {
@@ -772,7 +772,7 @@ public class ExportData
             return null;
         }
 
-        ChunkUtil.ensureChunkLoadedByTicket(level, startPos, TrackPathConnection.RAIL_CHUNK_RADIUS, ChunkUtil.RAIL_TICKET);
+        ChunkUtil.ensureChunkLoadedByTicket(level, startPos, RouteChunkLoadContext.TICKET_RADIUS, ChunkUtil.ROUTE_SEARCH_TICKET);
 
         List<BlockPos> immutablePath = NullnessBridge.assumeNonnull(ImmutableList.copyOf(path));
         GhostCartEntity newCart = switch (mode)
@@ -800,7 +800,7 @@ public class ExportData
         newCart.setTradeItem(tradeItem);
         this.setCart(newCart);
 
-        ChunkUtil.releaseChunkTicket(level, startPos, TrackPathConnection.RAIL_CHUNK_RADIUS, ChunkUtil.RAIL_TICKET);
+        ChunkUtil.releaseChunkTicket(level, startPos, RouteChunkLoadContext.TICKET_RADIUS, ChunkUtil.ROUTE_SEARCH_TICKET);
 
         return newCart;
     }
@@ -813,7 +813,7 @@ public class ExportData
      * @param route route to visualize
      * @return active ghost cart, or null when the current route segment is a transfer or cannot spawn
      */
-    public @Nullable GhostCartEntity spawnCartForTrade(TrackRoute route)
+    public @Nullable GhostCartEntity spawnCartForTrade(TradeRoute route)
     {
         if (route == null)
         {
@@ -835,7 +835,7 @@ public class ExportData
     {
         if (this.cart != null && this.cart.hasPath()) return cart;
 
-        TrackConnectionResult tcr = null;
+        RouteConnectionResult tcr = null;
         
         if (!travelsRouteInReverse())
         {
@@ -845,7 +845,7 @@ public class ExportData
                 return null;
             }
 
-            tcr = resolvedSource.getTrackConnectionResult(this.getDestinationStationData());
+            tcr = resolvedSource.getRouteConnectionResult(this.getDestinationStationData());
         }
         else
         {
@@ -861,26 +861,13 @@ public class ExportData
 
             if (destinationStation != null)
             {
-                tcr = destinationStation.getTrackConnectionResult(reverseSource);
+                tcr = destinationStation.getRouteConnectionResult(reverseSource);
             }
         }
 
         if (tcr != null && tcr.getRoute() != null)
         {
             spawnCartForTrade(tcr.getRoute());
-        }
-        else if (tcr != null && tcr.path != null && !tcr.path.isEmpty())
-        {
-            if (this.cart == null)
-            {
-                this.cart = spawnCartForTrade(tcr.path);
-                TraceUtils.dynamicTrace(TRACE_CART, () -> LOGGER.warn("Spawning cart for trade: {}", this));
-            }
-            else
-            {
-                TraceUtils.dynamicTrace(TRACE_CART, () -> LOGGER.warn("Setting path for existing cart: {}", this));
-                this.cart.setPath(tcr.path, travelsRouteInReverse());
-            }
         }
         else
         { 
@@ -954,10 +941,10 @@ public class ExportData
         int target = Math.min(toDistance, activeRoute.totalDistance());
         int cursor = 0;
         List<VisualLegDraft> drafts = new ArrayList<>();
-        List<TrackRoute.Segment> routeSegments = activeRoute.segments();
+        List<TradeRoute.Segment> routeSegments = activeRoute.segments();
         for (int segmentIndex = 0; segmentIndex < routeSegments.size(); segmentIndex++)
         {
-            TrackRoute.Segment segment = routeSegments.get(segmentIndex);
+            TradeRoute.Segment segment = routeSegments.get(segmentIndex);
             int distance = segment.distance();
             if (distance == 0) continue;
             int overlapStart = Math.max(fromDistance, cursor);
@@ -965,7 +952,7 @@ public class ExportData
             if (overlapEnd > overlapStart)
             {
                 int amount = overlapEnd - overlapStart;
-                int localTarget = segment.type() == TrackRoute.SegmentType.TRANSFER || segment.type() == TrackRoute.SegmentType.AIR_TRANSIT
+                int localTarget = segment.type() == TradeRoute.SegmentType.TRANSFER || segment.type() == TradeRoute.SegmentType.AIR_TRANSIT
                     ? 0 : Math.min(segment.path().size() - 1, overlapEnd - cursor);
                 drafts.add(new VisualLegDraft(segmentIndex, segment, localTarget, amount));
             }
@@ -991,7 +978,7 @@ public class ExportData
         if (!pendingVisualLegs.isEmpty()) TradeRouteVisualTicker.activate(this);
     }
 
-    private record VisualLegDraft(int segmentIndex, TrackRoute.Segment segment, int targetIndex, int distance) { }
+    private record VisualLegDraft(int segmentIndex, TradeRoute.Segment segment, int targetIndex, int distance) { }
 
     /** Starts the next timed modal leg; zero-distance handoffs are implicit between consecutive legs. */
     private void startNextVisualLeg()
@@ -1003,7 +990,7 @@ public class ExportData
             return;
         }
 
-        TrackRoute.Segment segment = leg.segment();
+        TradeRoute.Segment segment = leg.segment();
 
         MinecraftServer server = getVisualizationServer();
 
@@ -1013,9 +1000,12 @@ public class ExportData
             "Starting trade visual leg index={} mode={} target={} durationTicks={} remainingLegs={}",
             leg.segmentIndex(), segment.type(), leg.targetIndex(), leg.durationTicks(), pendingVisualLegs.size()));
 
-        if (segment.type() == TrackRoute.SegmentType.TRANSFER || segment.type() == TrackRoute.SegmentType.AIR_TRANSIT)
+        if (segment.type() == TradeRoute.SegmentType.TRANSFER || segment.type() == TradeRoute.SegmentType.AIR_TRANSIT)
         {
-            if (cart != null && segment.type() == TrackRoute.SegmentType.TRANSFER) cart.playTransferEffects();
+            if (cart != null && segment.type() == TradeRoute.SegmentType.TRANSFER)
+            {
+                cart.playTransferEffects();
+            }
             discardCart();
             activeRouteSegmentIndex = leg.segmentIndex();
         }
@@ -1038,14 +1028,14 @@ public class ExportData
 
     /** Emits one restrained, mode-aware particle burst at a dock or interchange vehicle handoff. */
     @SuppressWarnings("null")
-    private void emitVehicleHandoff(ServerLevel level, int previousIndex, int nextIndex, TrackRoute.SegmentType nextType)
+    private void emitVehicleHandoff(ServerLevel level, int previousIndex, int nextIndex, TradeRoute.SegmentType nextType)
     {
         if (activeRoute == null || previousIndex < 0 || previousIndex >= activeRoute.segments().size() || previousIndex == nextIndex)
         {
             return;
         }
 
-        TrackRoute.SegmentType previousType = activeRoute.segments().get(previousIndex).type();
+        TradeRoute.SegmentType previousType = activeRoute.segments().get(previousIndex).type();
         if (!isVehicleMode(previousType) || !isVehicleMode(nextType) || previousType == nextType)
         {
             return;
@@ -1055,9 +1045,9 @@ public class ExportData
         int step = previousIndex < nextIndex ? 1 : -1;
         for (int index = previousIndex + step; index != nextIndex; index += step)
         {
-            TrackRoute.Segment between = activeRoute.segments().get(index);
-            if ((between.type() == TrackRoute.SegmentType.DOCK || between.type() == TrackRoute.SegmentType.INTERCHANGE ||
-                between.type() == TrackRoute.SegmentType.MOORING)
+            TradeRoute.Segment between = activeRoute.segments().get(index);
+            if ((between.type() == TradeRoute.SegmentType.DOCK || between.type() == TradeRoute.SegmentType.INTERCHANGE ||
+                between.type() == TradeRoute.SegmentType.MOORING)
                 && between.dimension().equals(level.dimension()) && !between.path().isEmpty())
             {
                 handoff = between.path().getFirst();
@@ -1066,7 +1056,7 @@ public class ExportData
         }
         if (handoff == null)
         {
-            TrackRoute.Segment arriving = activeRoute.segments().get(nextIndex);
+            TradeRoute.Segment arriving = activeRoute.segments().get(nextIndex);
             if (arriving.path().isEmpty()) return;
             handoff = arriving.path().getFirst();
         }
@@ -1074,19 +1064,19 @@ public class ExportData
         double x = handoff.getX() + 0.5D;
         double y = handoff.getY() + 0.55D;
         double z = handoff.getZ() + 0.5D;
-        boolean waterHandoff = previousType == TrackRoute.SegmentType.WATER || nextType == TrackRoute.SegmentType.WATER;
+        boolean waterHandoff = previousType == TradeRoute.SegmentType.WATER || nextType == TradeRoute.SegmentType.WATER;
         level.sendParticles(waterHandoff ? ParticleTypes.SPLASH : ParticleTypes.POOF,
             x, y, z, waterHandoff ? 6 : 7, 0.28D, 0.2D, 0.28D, 0.025D);
         level.sendParticles(ParticleTypes.WAX_ON, x, y + 0.1D, z, 4, 0.24D, 0.22D, 0.24D, 0.015D);
     }
 
-    private static boolean isVehicleMode(TrackRoute.SegmentType type)
+    private static boolean isVehicleMode(TradeRoute.SegmentType type)
     {
-        return type == TrackRoute.SegmentType.RAIL || type == TrackRoute.SegmentType.ROAD ||
-            type == TrackRoute.SegmentType.WATER || type == TrackRoute.SegmentType.AIR;
+        return type == TradeRoute.SegmentType.RAIL || type == TradeRoute.SegmentType.ROAD ||
+            type == TradeRoute.SegmentType.WATER || type == TradeRoute.SegmentType.AIR;
     }
 
-    private boolean vehicleMatches(TrackRoute.SegmentType type)
+    private boolean vehicleMatches(TradeRoute.SegmentType type)
     {
         return switch (type)
         {
@@ -1127,10 +1117,10 @@ public class ExportData
         }
 
         int cursor = 0;
-        List<TrackRoute.Segment> segments = activeRoute.segments();
+        List<TradeRoute.Segment> segments = activeRoute.segments();
         for (int i = 0; i < segments.size(); i++)
         {
-            TrackRoute.Segment segment = segments.get(i);
+            TradeRoute.Segment segment = segments.get(i);
             int segmentDistance = segment.distance();
             if (segmentDistance == 0) continue;
             boolean inSegment = routeDistance < cursor + segmentDistance || i == segments.size() - 1;
@@ -1140,9 +1130,9 @@ public class ExportData
                 continue;
             }
 
-            if (segment.type() == TrackRoute.SegmentType.TRANSFER || segment.type() == TrackRoute.SegmentType.AIR_TRANSIT)
+            if (segment.type() == TradeRoute.SegmentType.TRANSFER || segment.type() == TradeRoute.SegmentType.AIR_TRANSIT)
             {
-                if (cart != null && segment.type() == TrackRoute.SegmentType.TRANSFER)
+                if (cart != null && segment.type() == TradeRoute.SegmentType.TRANSFER)
                 {
                     cart.playTransferEffects();
                 }
@@ -1216,14 +1206,14 @@ public class ExportData
         }
     }
 
-    public int getTrackDistance()
+    public int getRouteDistance()
     {
-        return trackDistance;
+        return routeDistance;
     }
 
-    public void setTrackDistance(int trackDistance)
+    public void setRouteDistance(int routeDistance)
     {
-        this.trackDistance = trackDistance;
+        this.routeDistance = routeDistance;
     }
 
     public ItemStorage getTradeItem()

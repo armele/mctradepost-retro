@@ -19,7 +19,6 @@ import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingM
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.deathfrog.mctradepost.core.colony.jobs.JobStationMaster;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.colony.buildings.IBuilding;
@@ -222,7 +221,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     /**
      * This method is responsible for finding a matching export for a given set of exports.
      * It will iterate through all the exports and check if the destination exists or if the order should be eliminated.
-     * It will also check if the track connection is valid or if the remote station is staffed.
+     * It will also check if the route connection is valid or if the remote station is staffed.
      * If all the above conditions are met, it will mark the export for shipment and return the next state.
      * If not all conditions are met, it will notify the remote station of insufficient funds and mark the export for cooldown.
      * If no exports are found to be shipped, it will return the next state.
@@ -293,7 +292,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             final ITradeEndpoint remote = dest.getEndpoint();
 
             // 2) Connection lookup or check
-            final TrackConnectionResult conn = building.getTrackConnectionResult(dest);
+            final RouteConnectionResult conn = building.getRouteConnectionResult(dest);
             state = getConnectionOrCheck(conn, dest, exportData);
             if (state != null)
             {
@@ -383,7 +382,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 () -> LOGGER.info("Export of {} is already in progress ({} of {} progress) or happened already today. Cart: {}.",
                     e.getTradeItem(),
                     e.getShipDistance(),
-                    e.getTrackDistance(),
+                    e.getRouteDistance(),
                     e.getCart()));
             return true;
         }
@@ -425,7 +424,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
      * @param e The export data object containing the trade item, cost, and destination station data.
      * @return The next AI state to transition to, or null if no transition is needed.
      */
-    protected IAIState getConnectionOrCheck(final TrackConnectionResult conn, final StationData dest, final ExportData e)
+    protected IAIState getConnectionOrCheck(final RouteConnectionResult conn, final StationData dest, final ExportData e)
     {
         if (conn == null)
         {
@@ -565,23 +564,26 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     {
         if (currentExport != null && currentExport.getTradeItem() != null && !currentExport.getTradeItem().getItemStack().isEmpty())
         {   
-            TrackConnectionResult tcr = ((BuildingStation) building).getTrackConnectionResult(currentExport.getDestinationStationData());
+            RouteConnectionResult tcr = ((BuildingStation) building).getRouteConnectionResult(currentExport.getDestinationStationData());
             if (tcr == null || !tcr.isConnected())
             {
                 currentRemoteStation = currentExport.getDestinationStationData();
                 return StationMasterStates.CHECK_CONNECTION;
             }
 
-            int trackDistance = tcr.getRouteDistance();
+            int routeDistance = tcr.getRouteDistance();
             ITradeEndpoint destinationEndpoint = currentExport.getDestinationStationData().getEndpoint();
             ITradeCapable destinationBuilding = destinationEndpoint instanceof ITradeCapable tradeCapable ? tradeCapable : null;
-            if (destinationEndpoint == null || (destinationBuilding != null && !AirRouteConnection.canLaunch(building, destinationBuilding, tcr.getRoute())))
+            boolean airRouteLaunchable = currentExport.getDestinationStationData().isAdapterEndpoint()
+                ? AirRouteConnection.canLaunchExternal(building, tcr.getRoute(), false)
+                : destinationBuilding != null && AirRouteConnection.canLaunch(building, destinationBuilding, tcr.getRoute());
+            if (destinationEndpoint == null || !airRouteLaunchable)
             {
                 releasePaymentReservation(currentExport);
                 job.clearGasShortage();
                 currentRemoteStation = currentExport.getDestinationStationData();
                 tcr.setConnected(false);
-                building.putTrackConnectionResult(currentRemoteStation, tcr);
+                building.putRouteConnectionResult(currentRemoteStation, tcr);
                 return StationMasterStates.CHECK_CONNECTION;
             }
 
@@ -652,7 +654,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             // Commit the departure only after both sides of the inventory transaction succeed. A failed attempt must remain eligible
             // to retry later the same day and must never look like a shipment that is permanently in transit.
             currentExport.snapshotTransportModes(tcr.getRoute());
-            currentExport.setTrackDistance(trackDistance);
+            currentExport.setRouteDistance(routeDistance);
             currentExport.setShipDistance(0);
             currentExport.setLastShipDay(building.getColony().getDay());
 
@@ -699,9 +701,9 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * Determines whether there is a station with an unknown track connection status
+     * Determines whether there is a station with an unknown route connection status
      * that should be checked. Iterates through all colonies and their buildings to
-     * find stations. If a station is found with an unknown track connection status,
+     * find stations. If a station is found with an unknown route connection status,
      * sets it as the current remote station and returns true. If a new station is
      * discovered, adds it to the list and returns true. Returns false if no such
      * station is found.
@@ -711,9 +713,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     @SuppressWarnings("null")
     protected boolean shouldCheckConnection() 
     { 
-
         final long now = world.getGameTime();
-        List<IBuilding> checklist = new ArrayList<>();
+        List<StationData> candidates = new ArrayList<>();
 
         for (IColony colony : IColonyManager.getInstance().getAllColonies())
         {
@@ -754,97 +755,40 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
                 if (this.building.hasStationAt(candidate))
                 {
-                    checklist.add(checkbuilding);
+                    StationData knownStation = this.building.getStationAt(candidate.getDimensionalPosition());
+                    if (knownStation != null && building.shouldAttemptConnection(knownStation))
+                    {
+                        candidates.add(knownStation);
+                    }
                 }
                 else
                 {
                     // Add the newly discovered station.
-                    currentRemoteStation = candidate;
-                    this.building.addStation(currentRemoteStation);
-                    checklist.add(checkbuilding);
+                    this.building.addStation(candidate);
+                    if (building.shouldAttemptConnection(candidate))
+                    {
+                        candidates.add(candidate);
+                    }
                 }
             }
         }
 
-        checklist.sort((firstBuilding, secondBuilding) ->
-        {
-            StationData firstStation = this.building.getStationAt(new StationData((ITradeCapable) firstBuilding).getDimensionalPosition());
-            StationData secondStation = this.building.getStationAt(new StationData((ITradeCapable) secondBuilding).getDimensionalPosition());
-            TrackConnectionResult firstResult = building.getTrackConnectionResult(firstStation);
-            TrackConnectionResult secondResult = building.getTrackConnectionResult(secondStation);
-
-            if (firstResult == null && secondResult == null)
-            {
-                return 0;
-            }
-            if (firstResult == null)
-            {
-                return -1;
-            }
-            if (secondResult == null)
-            {
-                return 1;
-            }
-
-            return Long.compare(secondResult.ageOfCheck(now), firstResult.ageOfCheck(now));
-        });
-
-        for (IBuilding checkThisBuilding : checklist)
-        {
-            BlockPos tcBuildingPos = checkThisBuilding.getPosition();
-
-            if (tcBuildingPos == null)
-            {
-                continue;
-            }
-
-            StationData stationData = this.building.getStationAt(new StationData((ITradeCapable) checkThisBuilding).getDimensionalPosition());
-
-            if (stationData == null || !building.shouldAttemptConnection(stationData))
-            {
-                continue;
-            }
-
-            TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Determining if trade capable building at {} should be checked: {}", building.getColony().getID(), tcBuildingPos, stationData));
-
-            TrackConnectionResult connectionResult = building.getTrackConnectionResult(stationData);
-
-            if (connectionResult == null)                  
-            {
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: No existing connection result - do a check.",  building.getColony().getID()));
-                currentRemoteStation = stationData;
-                return true;
-            }
-
-            final long lastCheckAge = connectionResult.ageOfCheck(now);
-
-            if (lastCheckAge > MCTPConfig.trackValidationFrequency.get())
-            {
-                TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Check cooldown expired - do a check.",  building.getColony().getID()));
-                currentRemoteStation = stationData;
-                return true;
-            }
-
-            TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Last checked {} {} ticks ago - not checking yet.",  building.getColony().getID(), tcBuildingPos, lastCheckAge));
-        }
-
         for (StationData candidate : building.getStations().values())
         {
-            if (candidate == null || !candidate.isAdapterEndpoint())
+            if (candidate == null || !candidate.isAdapterEndpoint() || !building.shouldAttemptConnection(candidate))
             {
                 continue;
             }
-            if (!building.shouldAttemptConnection(candidate))
-            {
-                continue;
-            }
-            TrackConnectionResult adapterResult = building.getTrackConnectionResult(candidate);
-            if (adapterResult == null
-                || adapterResult.ageOfCheck(now) > MCTPConfig.trackValidationFrequency.get())
-            {
-                currentRemoteStation = candidate;
-                return true;
-            }
+            candidates.add(candidate);
+        }
+
+        building.reconcileRouteValidationCandidates(candidates);
+        currentRemoteStation = building.pollNextRouteValidation(now, MCTPConfig.trackValidationFrequency.get());
+        if (currentRemoteStation != null)
+        {
+            TraceUtils.dynamicTrace(TRACE_STATION,
+                () -> LOGGER.info("Colony {}: Round-robin route validation selected {}.", building.getColony().getID(), currentRemoteStation));
+            return true;
         }
 
         return false;
@@ -852,7 +796,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
     /**
      * Checks if the remote station is connected to the current station.
-     * If the remote station is connected, sets its track connection status
+     * If the remote station is connected, sets its route connection status
      * to CONNECTED, otherwise sets it to DISCONNECTED.
      *
      * @return IDLE state.
@@ -872,36 +816,38 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 currentRemoteStation = null;
                 return AIWorkerState.DECIDE;
             }
-            boolean wasConnected = building.getTrackConnectionResult(localCurrentRemoteStation) != null
-                && building.getTrackConnectionResult(localCurrentRemoteStation).connected;
+            boolean wasConnected = building.getRouteConnectionResult(localCurrentRemoteStation) != null
+                && building.getRouteConnectionResult(localCurrentRemoteStation).connected;
             if (!building.shouldAttemptConnection(localCurrentRemoteStation))
             {
                 currentRemoteStation = null;
                 return AIWorkerState.DECIDE;
             }
-            TrackConnectionResult connectionResult = building.getTrackConnectionResult(localCurrentRemoteStation);
+            RouteConnectionResult connectionResult = building.getRouteConnectionResult(localCurrentRemoteStation);
 
             if (connectionResult == null || !connectionResult.connected)
             {
+                RouteConnectionResult previousResult = connectionResult;
                 final boolean hasNoCachedResult = connectionResult == null;
                 TraceUtils.dynamicTrace(TRACE_STATION,
                     () -> LOGGER.info("Colony {}: {} cached connection result. Checking connection to remote station: {} seeking endpoint: {}.",
                         building.getColony().getID(),
                         hasNoCachedResult ? "No" : "Disconnected",
-                        building.getRailStartPosition(),
-                        localCurrentRemoteStation.getRailStartPosition()));
-                connectionResult = TrackRouteConnection.findRoute(building, localCurrentRemoteStation, hasNoCachedResult);
-                building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
+                        building.getRouteStartPosition(),
+                        localCurrentRemoteStation.getRouteStartPosition()));
+                connectionResult = TradeRouteConnection.findRoute(building, localCurrentRemoteStation, hasNoCachedResult);
+                connectionResult.recordDiscoveryOutcome(previousResult);
+                building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
             }
             else
             {
                 TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Cached connection found. Validating it.",  building.getColony().getID()));
 
-                boolean isValid = connectionResult.route == null
-                    ? TrackPathConnection.validateExistingPath(world, connectionResult)
-                    : TrackRouteConnection.validateExistingRoute(world.getServer(), connectionResult);
-                isValid = isValid && AirRouteConnection.validateCachedRoute(building,
-                    localCurrentRemoteStation.getStation(), connectionResult.getRoute());
+                boolean isValid = TradeRouteConnection.validateExistingRoute(world.getServer(), connectionResult);
+                isValid = isValid && (localCurrentRemoteStation.isAdapterEndpoint()
+                    ? AirRouteConnection.validateCachedExternalRoute(building, connectionResult.getRoute())
+                    : AirRouteConnection.validateCachedRoute(building,
+                        localCurrentRemoteStation.getStation(), connectionResult.getRoute()));
 
                 if (!isValid)
                 {
@@ -910,11 +856,11 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
                 if (isValid)
                 {
-                    selectTrackWalkingTarget(connectionResult);
+                    selectRouteWalkingTarget(connectionResult);
                 }
 
                 connectionResult.setConnected(isValid);
-                building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
+                building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
             }
 
             if (connectionResult.connected)
@@ -927,7 +873,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                     if (endpoint == null || (!wasConnected && !endpoint.mayConnect(localStation)))
                     {
                         connectionResult.setConnected(false);
-                        building.putTrackConnectionResult(localCurrentRemoteStation, connectionResult);
+                        building.putRouteConnectionResult(localCurrentRemoteStation, connectionResult);
                         if (endpoint != null)
                         {
                             endpoint.onConnectionUpdated(localStation, TradeEndpointConnectionState.DISCONNECTED);
@@ -962,7 +908,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                             ? TradeEndpointConnectionState.INVALIDATED : TradeEndpointConnectionState.DISCONNECTED);
                     }
                 }
-                final TrackConnectionResult logResult = connectionResult;
+                final RouteConnectionResult logResult = connectionResult;
                 TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Remote station {} is NOT connected. Closest track found at {}", building.getColony().getID(), localCurrentRemoteStation, logResult.closestPoint));
             }
         }
@@ -975,15 +921,18 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /** Raises a rate-limited citizen interaction with the saved break interval of a surveyed shipping lane. */
-    private void warnAboutBrokenWaterRoute(final TrackRoute route)
+    private void warnAboutBrokenWaterRoute(final TradeRoute route)
     {
         if (route == null || !(world instanceof net.minecraft.server.level.ServerLevel serverLevel)) return;
         long now = world.getGameTime();
         if (lastWaterBreakWarning != Long.MIN_VALUE && now - lastWaterBreakWarning < 24000L) return;
         WaterRouteRegistry registry = WaterRouteRegistry.get(serverLevel);
-        for (TrackRoute.Segment segment : route.segments())
+        for (TradeRoute.Segment segment : route.segments())
         {
-            if (segment.type() != TrackRoute.SegmentType.WATER) continue;
+            if (segment.type() != TradeRoute.SegmentType.WATER)
+            {
+                continue;
+            }
             WaterRouteRegistry.WaterLink link = registry.matchingPath(segment.path()).orElse(null);
             if (link == null) continue;
             link = registry.validate(serverLevel, link);
@@ -1001,29 +950,25 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
 
     /** Selects one nearby local rail or road position for the station master's cosmetic validation walk. */
-    private void selectTrackWalkingTarget(final TrackConnectionResult connectionResult)
+    private void selectRouteWalkingTarget(final RouteConnectionResult connectionResult)
     {
         currentTargetWalkingPosition = null;
         List<BlockPos> path = null;
 
-        if (connectionResult.route == null)
+        if (connectionResult.route != null)
         {
-            path = connectionResult.path;
-        }
-        else
-        {
-            for (TrackRoute.Segment segment : connectionResult.route.segments())
+            for (TradeRoute.Segment segment : connectionResult.route.segments())
             {
-                if (segment.type() == TrackRoute.SegmentType.TRANSFER)
+                if (segment.type() == TradeRoute.SegmentType.TRANSFER)
                 {
                     break;
                 }
-                if (segment.type() == TrackRoute.SegmentType.DOCK || segment.type() == TrackRoute.SegmentType.INTERCHANGE)
+                if (segment.type() == TradeRoute.SegmentType.DOCK || segment.type() == TradeRoute.SegmentType.INTERCHANGE)
                 {
                     continue;
                 }
 
-                if ((segment.type() == TrackRoute.SegmentType.RAIL || segment.type() == TrackRoute.SegmentType.ROAD) &&
+                if ((segment.type() == TradeRoute.SegmentType.RAIL || segment.type() == TradeRoute.SegmentType.ROAD) &&
                     segment.dimension().equals(building.getColony().getDimension()))
                 {
                     path = segment.path();

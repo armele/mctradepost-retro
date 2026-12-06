@@ -37,8 +37,8 @@ import com.deathfrog.mctradepost.core.colony.requestsystem.resolvers.OutpostRequ
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.NativeTradeTransactionLedger;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRouteConnection;
 import com.deathfrog.mctradepost.core.outpost.OutpostChildBuildingBootstrapper;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
@@ -104,16 +104,16 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
     // Map of request tokens to shipment tracking objects.
     public Map<IToken<?>, OutpostShipmentTracking> requestTracking = new ConcurrentHashMap<>();
 
-    protected Map<StationData, TrackConnectionResult> connectionresults = new HashMap<>();
+    protected Map<StationData, RouteConnectionResult> routeConnectionResults = new HashMap<>();
     
     /**
      * Exposes cached station connection results for diagnostics and event-driven cache invalidation.
      *
      * @return mutable cached route results keyed by station data
      */
-    public Map<StationData, TrackConnectionResult> getConnectionResults()
+    public Map<StationData, RouteConnectionResult> getConnectionResults()
     {
-        return connectionresults;
+        return routeConnectionResults;
     }
 
 
@@ -834,11 +834,11 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
                 candidateStation = station;
 
                 StationData stationData = new StationData(station);
-                boolean hasNoCachedResult = connectionresults.get(stationData) == null;
+                boolean hasNoCachedResult = routeConnectionResults.get(stationData) == null;
                 // Search in the same direction this outpost's Scout ships products. The route finder supports rail, road,
                 // and (when researched) dock-to-dock water legs, so an outpost does not require a rail-only connection.
-                TrackConnectionResult result = TrackRouteConnection.findRoute(this, stationData, hasNoCachedResult);
-                connectionresults.put(stationData, result);
+                RouteConnectionResult result = TradeRouteConnection.findRoute(this, stationData, hasNoCachedResult);
+                routeConnectionResults.put(stationData, result);
                 
                 if (result.isConnected())
                 {
@@ -857,14 +857,14 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
             else
             {
                 final BuildingStation logCopy = candidateStation;
-                TraceUtils.dynamicTrace(TRACE_OUTPOST, () -> LOGGER.info("Unable to find connected station between {} and {}.", this.getRailStartPosition(), logCopy.getRailStartPosition()));
+                TraceUtils.dynamicTrace(TRACE_OUTPOST, () -> LOGGER.info("Unable to find connected station between {} and {}.", this.getRouteStartPosition(), logCopy.getRouteStartPosition()));
             }
             connectedStation = null;
         }
         else
         {
             connectedStation = candidateStation;
-            TraceUtils.dynamicTrace(TRACE_OUTPOST, () -> LOGGER.info("Found connected station at {} with rail start position of {}.", connectedStation.getPosition(), connectedStation.getRailStartPosition()));
+            TraceUtils.dynamicTrace(TRACE_OUTPOST, () -> LOGGER.info("Found connected station at {} with route start position of {}.", connectedStation.getPosition(), connectedStation.getRouteStartPosition()));
         }
     }
     
@@ -892,7 +892,7 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
      * A warning will be logged if there are multiple starting points found.
      * @return The BlockPos of the starting point of the rail network for this train outpost.
      */
-    public BlockPos getRailStartPosition()
+    public BlockPos getRouteStartPosition()
     {
         List<BlockPos> locations = getLocationsFromTag(BuildingStation.STATION_START);
         if (locations.isEmpty())
@@ -908,9 +908,9 @@ public class BuildingOutpost extends AbstractBuilding implements ITradeCapable, 
 
 
     @Override
-    public TrackConnectionResult getTrackConnectionResult(StationData stationData)
+    public RouteConnectionResult getRouteConnectionResult(StationData stationData)
     {
-        TrackConnectionResult result = connectionresults.get(stationData);
+        RouteConnectionResult result = routeConnectionResults.get(stationData);
         
         TraceUtils.dynamicTrace(TRACE_OUTPOST, () -> LOGGER.info("Outpost connection result status: {}", result == null ? "Null" : result.isConnected() ? "Connected" : "Not connected."));
 

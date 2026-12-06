@@ -24,12 +24,13 @@ import org.jetbrains.annotations.NotNull;
 
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData.TrackConnectionStatus;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData.RouteConnectionStatus;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.FailureKind;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointAvailability;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.util.Utils;
@@ -48,11 +49,11 @@ public class StationView extends AbstractBuildingView
     protected Map<DimPos, StationData> stations = new HashMap<>();
     protected Set<StationData> connectionAttempts = new HashSet<>();
     protected Map<StationData, Boolean> connectionstatus = new HashMap<>();
-    protected Map<StationData, List<TrackRoute.SegmentType>> connectionModes = new HashMap<>();
+    protected Map<StationData, List<TradeRoute.SegmentType>> connectionModes = new HashMap<>();
     protected Map<StationData, List<ResourceLocation>> connectionDimensions = new HashMap<>();
     protected Map<StationData, RouteFailureDiagnostic> connectionFailures = new HashMap<>();
     protected Map<StationData, Component> endpointNames = new HashMap<>();
-    protected Map<StationData, Boolean> endpointOpen = new HashMap<>();
+    protected Map<StationData, TradeEndpointAvailability> endpointAvailability = new HashMap<>();
     protected Map<StationData, List<TradeEndpointImportOffer>> endpointOffers = new HashMap<>();
 
     public StationView(final IColonyView colony, final BlockPos location) 
@@ -94,14 +95,14 @@ public class StationView extends AbstractBuildingView
     }
 
     /**
-     * Reports whether the synchronized endpoint is currently loaded and open for trade.
+     * Returns the synchronized operational availability of an externally registered endpoint.
      *
      * @param station endpoint identity
-     * @return {@code true} when the live endpoint reports that it is open
+     * @return current external endpoint availability, or {@link TradeEndpointAvailability#UNAVAILABLE} when no state was synchronized
      */
-    public boolean isEndpointOpen(@Nonnull StationData station)
+    public TradeEndpointAvailability getEndpointAvailability(@Nonnull StationData station)
     {
-        return !station.isAdapterEndpoint() || endpointOpen.getOrDefault(station, Boolean.FALSE).booleanValue();
+        return endpointAvailability.getOrDefault(station, TradeEndpointAvailability.UNAVAILABLE);
     }
 
     /**
@@ -134,30 +135,30 @@ public class StationView extends AbstractBuildingView
     }
 
     /**
-     * Retrieves the track connection status of the given station data object.
-     * If the status is unknown, returns TrackConnectionStatus.UNKNOWN.
-     * If the status is known to be connected, returns TrackConnectionStatus.CONNECTED.
-     * If the status is known to be disconnected, returns TrackConnectionStatus.DISCONNECTED.
+     * Retrieves the route connection status of the given station data object.
+     * If the status is unknown, returns RouteConnectionStatus.UNKNOWN.
+     * If the status is known to be connected, returns RouteConnectionStatus.CONNECTED.
+     * If the status is known to be disconnected, returns RouteConnectionStatus.DISCONNECTED.
      * 
-     * @param station The station data object for which the track connection status is being retrieved.
-     * @return The track connection status of the given station data object, or TrackConnectionStatus.UNKNOWN if unknown.
+     * @param station The station data object for which the route connection status is being retrieved.
+     * @return The route connection status of the given station data object, or RouteConnectionStatus.UNKNOWN if unknown.
      */
-    public TrackConnectionStatus stationConnectionStatus(@Nonnull StationData station)
+    public RouteConnectionStatus stationConnectionStatus(@Nonnull StationData station)
     {
         Boolean connected = connectionstatus.get(station);
 
         if (connected != null) 
         {
-            return connected ? TrackConnectionStatus.CONNECTED : TrackConnectionStatus.DISCONNECTED;
+            return connected ? RouteConnectionStatus.CONNECTED : RouteConnectionStatus.DISCONNECTED;
         }
         else
         {
-            return TrackConnectionStatus.UNKNOWN;
+            return RouteConnectionStatus.UNKNOWN;
         }
     }
 
     /** @return distinct transport modes in outbound order for the cached connection */
-    public List<TrackRoute.SegmentType> stationConnectionModes(@Nonnull StationData station)
+    public List<TradeRoute.SegmentType> stationConnectionModes(@Nonnull StationData station)
     {
         return connectionModes.getOrDefault(station, List.of());
     }
@@ -200,7 +201,7 @@ public class StationView extends AbstractBuildingView
         connectionDimensions.clear();
         connectionFailures.clear();
         endpointNames.clear();
-        endpointOpen.clear();
+        endpointAvailability.clear();
         endpointOffers.clear();
         final int stationsize = buf.readInt();
         for (int i = 0; i < stationsize; i++)
@@ -220,7 +221,7 @@ public class StationView extends AbstractBuildingView
                     }
                     Component name = ComponentSerialization.STREAM_CODEC.decode(buf);
                     endpointNames.put(data, name);
-                    endpointOpen.put(data, Boolean.valueOf(buf.readBoolean()));
+                    endpointAvailability.put(data, buf.readEnum(TradeEndpointAvailability.class));
                     int offerCount = buf.readVarInt();
                     List<TradeEndpointImportOffer> offers = new ArrayList<>(offerCount);
                     for (int offerIndex = 0; offerIndex < offerCount; offerIndex++)
@@ -247,10 +248,10 @@ public class StationView extends AbstractBuildingView
             final CompoundTag keyTag = buf.readNbt();
             final boolean value = buf.readBoolean();
             final int modeCount = buf.readVarInt();
-            final java.util.ArrayList<TrackRoute.SegmentType> modes = new java.util.ArrayList<>(modeCount);
+            final java.util.ArrayList<TradeRoute.SegmentType> modes = new java.util.ArrayList<>(modeCount);
             for (int modeIndex = 0; modeIndex < modeCount; modeIndex++)
             {
-                modes.add(buf.readEnum(TrackRoute.SegmentType.class));
+                modes.add(buf.readEnum(TradeRoute.SegmentType.class));
             }
             final int dimensionCount = buf.readVarInt();
             final java.util.ArrayList<ResourceLocation> dimensions = new java.util.ArrayList<>(dimensionCount);
@@ -262,21 +263,21 @@ public class StationView extends AbstractBuildingView
             if (buf.readBoolean())
             {
                 DimPos position = DimPos.STREAM_CODEC.decode(buf);
-                TrackRoute.SegmentType mode = buf.readEnum(TrackRoute.SegmentType.class);
+                TradeRoute.SegmentType mode = buf.readEnum(TradeRoute.SegmentType.class);
                 FailureKind reason = buf.readEnum(FailureKind.class);
                 failure = new RouteFailureDiagnostic(position, mode, reason);
             }
 
             if (keyTag == null) 
             {
-                BuildingStation.LOGGER.warn("Invalid connectionresults entry {}; keyTag={}, value={}", i, keyTag, value);
+                BuildingStation.LOGGER.warn("Invalid routeConnectionResults entry {}; keyTag={}, value={}", i, keyTag, value);
                 continue;
             }
 
             final StationData deserializedKey = StationData.fromNBT(keyTag);
             if (deserializedKey == null) 
             {
-                BuildingStation.LOGGER.warn("Failed to deserialize StationData key in connectionresults; skipping {}", i);
+                BuildingStation.LOGGER.warn("Failed to deserialize StationData key in routeConnectionResults; skipping {}", i);
                 continue;
             }
 

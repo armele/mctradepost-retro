@@ -127,7 +127,7 @@ class TradeEndpointRegistryStateTest
         }
 
         @Override
-        public BlockPos getRailStartPosition()
+        public BlockPos getRouteStartPosition()
         {
             return identity.pos();
         }

@@ -5,7 +5,7 @@ import java.util.List;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.core.client.render.TradePathDebugOverlay;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.BlockPos;
@@ -29,7 +29,7 @@ public record TradePathDebugPacket(boolean clear, List<VisualSegment> segments) 
         public static final StreamCodec<ByteBuf, TradePathDebugPacket> STREAM_CODEC = StreamCodec.of(
         TradePathDebugPacket::encode, TradePathDebugPacket::decode);
 
-    public static TradePathDebugPacket show(TrackRoute route)
+    public static TradePathDebugPacket show(TradeRoute route)
     {
         List<VisualSegment> visuals = route.segments().stream()
             .map(segment -> new VisualSegment(segment.type(), segment.dimension().location(), segment.path()))
@@ -65,14 +65,17 @@ public record TradePathDebugPacket(boolean clear, List<VisualSegment> segments) 
         for (int i = 0; i < count; i++)
         {
             int ordinal = ByteBufCodecs.VAR_INT.decode(buf);
-            if (ordinal < 0 || ordinal >= TrackRoute.SegmentType.values().length) throw new IllegalArgumentException("Invalid trade-path segment type");
+            if (ordinal < 0 || ordinal >= TradeRoute.SegmentType.values().length)
+            {
+                throw new IllegalArgumentException("Invalid trade-path segment type");
+            }
             ResourceLocation dimension = ResourceLocation.parse(ByteBufCodecs.STRING_UTF8.decode(buf) + "");
             int nodes = ByteBufCodecs.VAR_INT.decode(buf);
             totalNodes += nodes;
             if (nodes < 0 || totalNodes > MAX_NODES) throw new IllegalArgumentException("Trade-path overlay is too large");
             List<BlockPos> path = new ArrayList<>(nodes);
             for (int node = 0; node < nodes; node++) path.add(BlockPos.of(buf.readLong()));
-            segments.add(new VisualSegment(TrackRoute.SegmentType.values()[ordinal], dimension, List.copyOf(path)));
+            segments.add(new VisualSegment(TradeRoute.SegmentType.values()[ordinal], dimension, List.copyOf(path)));
         }
         return new TradePathDebugPacket(clear, List.copyOf(segments));
     }
@@ -89,5 +92,5 @@ public record TradePathDebugPacket(boolean clear, List<VisualSegment> segments) 
     @Override
     public Type<TradePathDebugPacket> type() { return TYPE; }
 
-    public record VisualSegment(TrackRoute.SegmentType type, ResourceLocation dimension, List<BlockPos> path) { }
+    public record VisualSegment(TradeRoute.SegmentType type, ResourceLocation dimension, List<BlockPos> path) { }
 }

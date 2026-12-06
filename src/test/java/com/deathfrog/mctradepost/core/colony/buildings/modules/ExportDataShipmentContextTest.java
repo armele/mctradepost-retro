@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import com.deathfrog.mctradepost.api.trade.TradeTransportMode;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
@@ -23,12 +23,12 @@ class ExportDataShipmentContextTest
     {
         DimPos overworldPortal = new DimPos(Level.OVERWORLD, new BlockPos(5, 64, 5));
         DimPos netherPortal = new DimPos(Level.NETHER, new BlockPos(1, 64, 1));
-        TrackRoute route = new TrackRoute(List.of(
-            TrackRoute.Segment.rail(Level.OVERWORLD, List.of(new BlockPos(1, 64, 1), new BlockPos(5, 64, 5))),
-            TrackRoute.Segment.transfer(overworldPortal, netherPortal),
-            TrackRoute.Segment.rail(Level.NETHER, List.of(new BlockPos(1, 64, 1), new BlockPos(3, 64, 3))),
-            TrackRoute.Segment.transfer(netherPortal, overworldPortal),
-            TrackRoute.Segment.water(Level.OVERWORLD, List.of(new BlockPos(5, 64, 5), new BlockPos(20, 64, 20)))));
+        TradeRoute route = new TradeRoute(List.of(
+            TradeRoute.Segment.rail(Level.OVERWORLD, List.of(new BlockPos(1, 64, 1), new BlockPos(5, 64, 5))),
+            TradeRoute.Segment.transfer(overworldPortal, netherPortal),
+            TradeRoute.Segment.rail(Level.NETHER, List.of(new BlockPos(1, 64, 1), new BlockPos(3, 64, 3))),
+            TradeRoute.Segment.transfer(netherPortal, overworldPortal),
+            TradeRoute.Segment.water(Level.OVERWORLD, List.of(new BlockPos(5, 64, 5), new BlockPos(20, 64, 20)))));
 
         assertEquals(List.of(TradeTransportMode.RAIL, TradeTransportMode.NETHER_PORTAL,
             TradeTransportMode.WATER), ExportData.transportModesForRoute(route));
