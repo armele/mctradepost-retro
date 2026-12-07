@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -12,211 +14,76 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nonnull;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
-import com.deathfrog.mctradepost.api.util.ChunkUtil;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.deathfrog.mctradepost.core.ModTags;
 
-import java.util.List;
-import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 import static com.deathfrog.mctradepost.api.util.TraceUtils.TRACE_TRACKPATH;
 
-public class TrackPathConnection
+public final class RailPathfinder
 {
-    public static final int RAIL_CHUNK_RADIUS = 2;
-    private static final int MAX_DEPTH = 10000; // Prevent runaway traversal
+    private static final int MAX_DEPTH = ModalPathConnection.MAX_VISITED;
     private static final int BFS_PROGRESS_LOG_INTERVAL = 1000;
     private static final long SLOW_BFS_LOG_NANOS = 50_000_000L;
     private static final AtomicLong RAIL_SEARCH_SEQUENCE = new AtomicLong();
 
-    public static class TrackConnectionResult
-    {
-        /** Broad reason why a route search stopped before reaching its destination. */
-        public enum FailureKind
-        {
-            PATH_ENDED,
-            ROUTE_BROKEN,
-            SEARCH_LIMIT_REACHED,
-            MISSING_DESTINATION,
-            NO_VALID_LINKAGE
-        }
-
-        /**
-         * Compact, dimension-aware description of the most useful failed-search frontier.
-         *
-         * @param position furthest useful position proven reachable from the source
-         * @param attemptedMode transport mode being searched beyond that position
-         * @param reason broad reason the search stopped
-         */
-        public record RouteFailureDiagnostic(DimPos position, TrackRoute.SegmentType attemptedMode, FailureKind reason) { }
-
-        public boolean connected;
-        public BlockPos closestPoint;         // same semantics as before
-        public List<BlockPos> path;           // ordered start → end, tracks only
-        public TrackRoute route;
-        public long lastChecked = 0L;
-        public RouteFailureDiagnostic failureDiagnostic;
-
-        /**
-         * Creates a legacy-compatible connection result without a segmented route.
-         *
-         * @param connected whether the destination was reached
-         * @param closestPoint legacy closest rail position
-         * @param path legacy primary path
-         * @param now game time at which the search completed
-         */
-        public TrackConnectionResult(boolean connected, BlockPos closestPoint, List<BlockPos> path, long now)
-        {
-            this(connected, closestPoint, path, now, null);
-        }
-
-        /**
-         * Creates a connection result without a failed-search diagnostic.
-         *
-         * @param connected whether the destination was reached
-         * @param closestPoint legacy closest rail position
-         * @param path legacy primary path
-         * @param now game time at which the search completed
-         * @param route complete segmented route, or {@code null}
-         */
-        public TrackConnectionResult(boolean connected, BlockPos closestPoint, List<BlockPos> path, long now, TrackRoute route)
-        {
-            this(connected, closestPoint, path, now, route, null);
-        }
-
-        /**
-         * Creates a connection result with an optional failed-search diagnostic.
-         *
-         * @param connected whether the destination was reached
-         * @param closestPoint legacy closest rail position
-         * @param path legacy primary path
-         * @param now game time at which the search completed
-         * @param route complete segmented route, or {@code null}
-         * @param failureDiagnostic failed-search frontier, or {@code null}
-         */
-        public TrackConnectionResult(boolean connected, BlockPos closestPoint, List<BlockPos> path, long now, TrackRoute route,
-            RouteFailureDiagnostic failureDiagnostic)
-        {
-            this.connected = connected;
-            this.closestPoint = closestPoint;
-            this.path = path;
-            this.route = route;
-            this.lastChecked = now;
-            this.failureDiagnostic = failureDiagnostic;
-        }
-
-        /**
-         * Sets the connection status of the track path.
-         *
-         * @param connected a boolean indicating whether the track path is connected (true if connected, false otherwise).
-         */
-        public void setConnected(boolean connected)
-        {
-            this.connected = connected;
-        }
-
-        /**
-         * Retrieves the connection status of the track path.
-         *
-         * @return true if the track path is connected, false otherwise.
-         */
-        public boolean isConnected()
-        {
-            return connected;
-        }
-
-        /**
-         * Gets the dimension-aware route for this result.
-         * <p>
-         * Legacy single-dimension results are wrapped as Overworld routes to keep older callers working.
-         *
-         * @return route for this connection, or null when no path is available
-         */
-        @SuppressWarnings("null")
-        public TrackRoute getRoute()
-        {
-            if (route != null)
-            {
-                return route;
-            }
-            if (path != null && !path.isEmpty())
-            {
-                return TrackRoute.singleDimension(Level.OVERWORLD, path);
-            }
-            return null;
-        }
-
-        /**
-         * Checks whether this result contains a path representation that can be reused.
-         * <p>
-         * Legacy results store their route in {@link #path}, while newer multimodal results may store the complete route only in
-         * {@link #route}. Callers performing cache repair must accept either representation.
-         *
-         * @return true when a legacy path or segmented route is present
-         */
-        public boolean hasUsableRouteData()
-        {
-            return (path != null && !path.isEmpty()) || (route != null && !route.segments().isEmpty());
-        }
-
-        /**
-         * @return total route distance, including dimensional transfer hops
-         */
-        public int getRouteDistance()
-        {
-            TrackRoute localRoute = getRoute();
-            if (localRoute != null)
-            {
-                return localRoute.totalDistance();
-            }
-            return path == null ? 0 : path.size();
-        }
-
-        /**
-         * Calculates the age of the last check of the track path, in game ticks.
-         * 
-         * @param now the current game time, in game ticks.
-         * @return the age of the last check, in game ticks.
-         */
-        public long ageOfCheck(long now)
-        {
-            return now - lastChecked;
-        }
-
-    }
+    private RailPathfinder()
+    {}
 
     /**
      * Checks if two points are connected by a path of track blocks in the given level. The path is traversed in a breadth-first
      * manner, first exploring all blocks at the same Y-height as the start point, then exploring all blocks one block higher or lower
      * than that, and so on. This is done to minimize the number of blocks that need to be checked for being part of a track. If the
-     * points are connected, a TrackConnectionResult is returned with the connected flag set to true and the closest point set to the
-     * end point. If the points are not connected, a TrackConnectionResult is returned with the connected flag set to false and the
+     * points are connected, a RouteConnectionResult is returned with the connected flag set to true and the closest point set to the
+     * end point. If the points are not connected, a RouteConnectionResult is returned with the connected flag set to false and the
      * closest point set to the closest point on the path that was reached during the traversal.
      *
      * @param level the level in which to traverse the track path
      * @param start the start point of the track path
      * @param end   the end point of the track path
-     * @return a TrackConnectionResult describing the result of the traversal
+     * @param loadChunks whether unloaded chunks may be loaded during discovery
+     * @return a RouteConnectionResult describing the result of the traversal
+     */
+    public static RouteConnectionResult findPath(ServerLevel level, BlockPos start, BlockPos end, boolean loadChunks)
+    {
+        try (RouteChunkLoadContext chunkContext = new RouteChunkLoadContext(loadChunks))
+        {
+            return findPath(level, start, end, chunkContext);
+        }
+    }
+
+    /**
+     * Checks whether two points are connected by rail while sharing route-scoped chunk tickets.
+     *
+     * @param level level containing the route
+     * @param start route start
+     * @param end route destination
+     * @param chunkContext route-scoped chunk-loading context
+     * @return connection result for the rail path
      */
     @SuppressWarnings("null")
-    public static TrackConnectionResult arePointsConnectedByTracks(ServerLevel level, BlockPos start, BlockPos end, boolean loadChunks)
+    public static RouteConnectionResult findPath(ServerLevel level,
+        BlockPos start,
+        BlockPos end,
+        RouteChunkLoadContext chunkContext)
     {
         ServerLevel localLevel = level;
 
-        if (localLevel == null || start == null || end == null) return new TrackConnectionResult(false, null, null, level.getGameTime());
+        if (localLevel == null || start == null || end == null)
+        {
+            return new RouteConnectionResult(false, null, null, localLevel == null ? 0L : localLevel.getGameTime());
+        }
 
-        RailSearchDiagnostics diagnostics = new RailSearchDiagnostics(localLevel, start, end, loadChunks);
+        RailSearchDiagnostics diagnostics = new RailSearchDiagnostics(localLevel, start, end, chunkContext.mayLoadChunks());
         Set<BlockPos> visited = new HashSet<>();
-        Set<ChunkPos> addedRailTickets = new HashSet<>();
         Queue<BlockPos> toVisit = new ArrayDeque<>();
         Map<BlockPos, BlockPos> parent = new HashMap<>();  // <child , parent>
 
@@ -225,8 +92,6 @@ public class TrackPathConnection
         BlockPos closestSoFar = start;
         double closestDist = distance(start, end);
 
-        try
-        {
         diagnostics.logStart();
         while (!toVisit.isEmpty() && visited.size() < MAX_DEPTH)
         {
@@ -236,12 +101,18 @@ public class TrackPathConnection
             if (current.equals(end) || isAdjacent(current, end))
             {
                 List<BlockPos> path = rebuildPath(parent, current, start, end);
-                diagnostics.logFinished("connected", visited.size(), toVisit.size(), addedRailTickets.size(), closestSoFar);
-                return new TrackConnectionResult(true, end, path, localLevel.getGameTime(), TrackRoute.singleDimension(localLevel.dimension(), path));
+                diagnostics.logFinished("connected", visited.size(), toVisit.size(), 0, closestSoFar);
+                return new RouteConnectionResult(true,
+                    end,
+                    TradeRoute.singleDimension(localLevel.dimension(), path),
+                    localLevel.getGameTime());
             }
 
-            if (!visited.add(current)) continue;   // already handled
-            diagnostics.logProgressIfNeeded(visited.size(), toVisit.size(), current, closestSoFar, addedRailTickets.size());
+            if (!visited.add(current))
+            {
+                continue;
+            }
+            diagnostics.logProgressIfNeeded(visited.size(), toVisit.size(), current, closestSoFar, 0);
 
             double dist = distance(current, end);
             if (dist < closestDist)
@@ -253,47 +124,33 @@ public class TrackPathConnection
             /* cardinal moves – same Y */
             for (Direction dir : Direction.Plane.HORIZONTAL)
             {
-                if (dir == null) continue;
-                tryMove(localLevel, current, dir, 0, toVisit, visited, parent, loadChunks, addedRailTickets, diagnostics);
+                if (dir == null)
+                {
+                    continue;
+                }
+                tryMove(localLevel, current, dir, 0, toVisit, visited, parent, chunkContext, diagnostics);
             }
 
             /* upward / downward slopes */
             for (Direction dir : Direction.Plane.HORIZONTAL)
             {
-                if (dir == null) continue;
-                tryMove(localLevel, current, dir, +1, toVisit, visited, parent, loadChunks, addedRailTickets, diagnostics);
-                tryMove(localLevel, current, dir, -1, toVisit, visited, parent, loadChunks, addedRailTickets, diagnostics);
+                if (dir == null)
+                {
+                    continue;
+                }
+                tryMove(localLevel, current, dir, +1, toVisit, visited, parent, chunkContext, diagnostics);
+                tryMove(localLevel, current, dir, -1, toVisit, visited, parent, chunkContext, diagnostics);
             }
         }
 
         // not connected
         boolean searchLimitReached = visited.size() >= MAX_DEPTH;
-        diagnostics.logFinished(searchLimitReached ? "max-depth" : "disconnected", visited.size(), toVisit.size(), addedRailTickets.size(), closestSoFar);
-        TrackConnectionResult.RouteFailureDiagnostic failure = new TrackConnectionResult.RouteFailureDiagnostic(
+        diagnostics.logFinished(searchLimitReached ? "max-depth" : "disconnected", visited.size(), toVisit.size(), 0, closestSoFar);
+        RouteConnectionResult.RouteFailureDiagnostic failure = new RouteConnectionResult.RouteFailureDiagnostic(
             new DimPos(localLevel.dimension(), closestSoFar),
-            TrackRoute.SegmentType.RAIL,
-            searchLimitReached ? TrackConnectionResult.FailureKind.SEARCH_LIMIT_REACHED : TrackConnectionResult.FailureKind.PATH_ENDED);
-        return new TrackConnectionResult(false, closestSoFar, List.of(), localLevel.getGameTime(), null, failure);
-        }
-        finally
-        {
-            releaseRailSearchTickets(localLevel, addedRailTickets);
-        }
-    }
-
-    /**
-     * Releases rail-search chunk tickets added during a single BFS pass.
-     *
-     * @param level level containing the ticketed chunks
-     * @param addedRailTickets chunks that received rail-search tickets during this search
-     */
-    private static void releaseRailSearchTickets(@Nonnull ServerLevel level, Set<ChunkPos> addedRailTickets)
-    {
-        if (addedRailTickets == null || addedRailTickets.isEmpty())
-        {
-            return;
-        }
-        ChunkUtil.releaseChunkTickets(level, addedRailTickets, RAIL_CHUNK_RADIUS, ChunkUtil.RAIL_TICKET);
+            TradeRoute.SegmentType.RAIL,
+            searchLimitReached ? RouteConnectionResult.FailureKind.SEARCH_LIMIT_REACHED : RouteConnectionResult.FailureKind.PATH_ENDED);
+        return new RouteConnectionResult(false, closestSoFar, null, localLevel.getGameTime(), failure);
     }
 
     /**
@@ -444,45 +301,6 @@ public class TrackPathConnection
     }
 
     /**
-     * Validates an existing track path by checking that all the points in the middle of the path are track blocks. The first and last
-     * points in the path are not required to be tracks. If any of the points in the middle of the path are not tracks, a
-     * TrackConnectionResult is returned with the connected flag set to false and the closest point set to the last valid track point.
-     * If all the points in the middle of the path are tracks, a TrackConnectionResult is returned with the connected flag set to true
-     * and the closest point set to the last point in the path.
-     *
-     * @param level the level in which to traverse the track path
-     * @param path  the list of BlockPos to traverse
-     * @return flag indicating whether the path is still valid.
-     */
-    public static boolean validateExistingPath(ServerLevel level, TrackConnectionResult connectionResult)
-    {
-        List<BlockPos> path = connectionResult.path;
-        connectionResult.lastChecked = level.getGameTime();
-
-        if (level == null || path == null) return false;
-
-        // Note that we are deliberately not testing the very first or very last positions on the list - they are not required to be
-        // tracks.
-        for (int i = 1; i < path.size() - 2; i++)
-        {
-            BlockPos nextStep = path.get(i);
-
-            // We've got a bad path - something is missing.
-            if (nextStep == null) return false;
-
-            // We're going to be optimistic about unloaded positions - assume they are still tracks.
-            boolean isTrack = isTrackBlock(level, nextStep) || !level.isLoaded(nextStep);
-
-            if (!isTrack)
-            {
-                return false;
-            }
-        }
-        
-        return true;
-    }
-
-    /**
      * Tries to move in the given direction from the given BlockPos to find the next block on the track path. If the next block is a
      * track block and has not been visited before, it is added to the queue to be visited and the parent map is updated to remember
      * where we came from.
@@ -505,21 +323,23 @@ public class TrackPathConnection
         Queue<BlockPos> q,
         Set<BlockPos> visited,
         Map<BlockPos, BlockPos> parent,
-        boolean loadChunks,
-        Set<ChunkPos> addedRailTickets,
+        RouteChunkLoadContext chunkContext,
         RailSearchDiagnostics diagnostics)
     {
         BlockPos nxt = from.relative(dir).offset(0, dy, 0);
 
-        if (nxt == null) return;
+        if (nxt == null)
+        {
+            return;
+        }
 
         if (!level.isLoaded(nxt))
         {
-            if (loadChunks)
+            if (chunkContext.mayLoadChunks())
             {
                 diagnostics.logBeforeChunkLoad(nxt);
-                ChunkUtil.ensureChunkLoadedByTicket(level, nxt, RAIL_CHUNK_RADIUS, ChunkUtil.RAIL_TICKET, addedRailTickets);
-                diagnostics.logAfterChunkLoad(nxt, level.isLoaded(nxt), addedRailTickets.size());
+                chunkContext.ensureLoaded(level, nxt);
+                diagnostics.logAfterChunkLoad(nxt, level.isLoaded(nxt), 0);
             }
         }
 

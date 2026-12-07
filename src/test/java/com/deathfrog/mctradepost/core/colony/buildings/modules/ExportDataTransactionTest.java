@@ -2,6 +2,7 @@ package com.deathfrog.mctradepost.core.colony.buildings.modules;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.UUID;
 
@@ -31,5 +32,25 @@ class ExportDataTransactionTest
         assertFalse(exportData.isShipmentAccepted());
         assertFalse(exportData.isPaymentSettled());
         assertFalse(exportData.isLegacyPaymentDebited());
+    }
+
+    /** Blocking settlement preserves pending cargo and payment state until the transaction resets. */
+    @Test
+    void blockingSettlementPreservesPendingTransaction()
+    {
+        ExportData exportData = new ExportData(null, StationData.EMPTY, (ItemStorage) null, 5, false);
+
+        exportData.setSettlementPending(true);
+        exportData.setShipmentAccepted(true);
+        exportData.setPaymentSettled(true);
+        exportData.setSettlementBlocked(true);
+
+        assertTrue(exportData.isSettlementBlocked());
+        assertTrue(exportData.isSettlementPending());
+        assertTrue(exportData.isShipmentAccepted());
+        assertTrue(exportData.isPaymentSettled());
+
+        exportData.resetTransactionState();
+        assertFalse(exportData.isSettlementBlocked());
     }
 }

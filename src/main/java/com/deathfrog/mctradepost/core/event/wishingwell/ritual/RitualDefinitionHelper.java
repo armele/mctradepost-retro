@@ -39,6 +39,17 @@ public class RitualDefinitionHelper
     }
 
     /**
+     * Gets the stable resource identifier of this ritual definition.
+     *
+     * @return the ritual definition identifier
+     */
+    @SuppressWarnings("null")
+    public ResourceLocation getId()
+    {
+        return ResourceLocation.fromNamespaceAndPath(this.originatingModId, this.fileName);
+    }
+
+    /**
      * Retrieves the target item for the ritual as an Item object.
      * If the target specified in the ritual definition is invalid or not found,
      * logs a warning and returns null.

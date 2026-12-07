@@ -27,6 +27,8 @@ import net.minecraft.world.level.Level;
 /** Records a one-way flight from one Mooring Bay to another. */
 public class RouteSurveyItem extends Item
 {
+    private static final int NO_COLONY_ID = -1;
+
     public RouteSurveyItem(@Nonnull Properties properties)
     {
         super(properties);
@@ -48,6 +50,7 @@ public class RouteSurveyItem extends Item
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
 
+    /** {@inheritDoc} */
     @SuppressWarnings("null")
     @Override
     public InteractionResult useOn(@Nonnull UseOnContext context)
@@ -55,8 +58,14 @@ public class RouteSurveyItem extends Item
         Player player = context.getPlayer();
         ItemStack stack = context.getItemInHand();
         Level level = context.getLevel();
-        if (player == null) return InteractionResult.PASS;
-        if (level.isClientSide) return InteractionResult.SUCCESS;
+        if (player == null)
+        {
+            return InteractionResult.PASS;
+        }
+        if (level.isClientSide)
+        {
+            return InteractionResult.SUCCESS;
+        }
 
         if (player.isShiftKeyDown())
         {
@@ -66,7 +75,10 @@ public class RouteSurveyItem extends Item
         }
 
         BlockPos pos = context.getClickedPos();
-        if (!level.getBlockState(pos).is(MCTradePostMod.MOORING_BAY.get())) return InteractionResult.PASS;
+        if (!level.getBlockState(pos).is(MCTradePostMod.MOORING_BAY.get()))
+        {
+            return InteractionResult.PASS;
+        }
         if (!(level instanceof ServerLevel serverLevel) || !BlockMooringBay.isOpenToSky(serverLevel, pos))
         {
             player.displayClientMessage(Component.translatable("item.mctradepost.route_survey.insufficient_air_clearance"), true);
@@ -74,20 +86,18 @@ public class RouteSurveyItem extends Item
         }
         IColony colony = IColonyManager.getInstance().getColonyByPosFromWorld(level, pos);
         
-        if (colony == null)
-        {
-            player.displayClientMessage(Component.translatable("item.mctradepost.route_survey.no_colony"), true);
-            return InteractionResult.FAIL;
-        }
-
         RouteSurveyRecord record = getRecord(stack);
         DimPos endpoint = new DimPos(level.dimension(), pos.immutable());
+        String endpointName = colony == null
+            ? Component.translatable("item.mctradepost.route_survey.unowned_bay").getString()
+            : colony.getName();
+        int colonyId = colony == null ? NO_COLONY_ID : colony.getID();
 
         if (record.origin().isEmpty())
         {
-            stack.set(MCTPModDataComponents.ROUTE_SURVEY.get(), record.withOrigin(endpoint, colony.getName(), colony.getID()));
+            stack.set(MCTPModDataComponents.ROUTE_SURVEY.get(), record.withOrigin(endpoint, endpointName, colonyId));
             player.displayClientMessage(
-                Component.translatable("item.mctradepost.route_survey.origin_set", colony.getName(), pos.toShortString()),
+                Component.translatable("item.mctradepost.route_survey.origin_set", endpointName, pos.toShortString()),
                 true);
             return InteractionResult.SUCCESS;
         }
@@ -112,9 +122,9 @@ public class RouteSurveyItem extends Item
         }
         */
        
-        stack.set(MCTPModDataComponents.ROUTE_SURVEY.get(), record.withDestination(endpoint, colony.getName(), colony.getID()));
+        stack.set(MCTPModDataComponents.ROUTE_SURVEY.get(), record.withDestination(endpoint, endpointName, colonyId));
         player.displayClientMessage(
-            Component.translatable("item.mctradepost.route_survey.complete", colony.getName(), pos.toShortString()),
+            Component.translatable("item.mctradepost.route_survey.complete", endpointName, pos.toShortString()),
             true);
         return InteractionResult.SUCCESS;
     }

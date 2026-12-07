@@ -14,8 +14,8 @@ import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.core.blocks.BlockOutpostMarker;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingStation;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.MultimodalRouteConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
 import com.deathfrog.mctradepost.core.event.wishingwell.WishingWellHandler;
 import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualState.RitualResult;
 import com.deathfrog.mctradepost.item.OutpostClaimMarkerItem;
@@ -45,6 +45,7 @@ public class OutpostRitualProcessor
      * @param marketplace the BuildingMarketplace containing the Colony and its buildings
      * @return RitualResult indicating whether the ritual was completed, needed ingredients, or failed due to an error
      **/
+    @SuppressWarnings("null")
     public static RitualResult processRitualOutpost(@Nonnull BuildingMarketplace marketplace,
         @Nonnull BlockPos pos,
         RitualDefinitionHelper ritual,
@@ -150,10 +151,10 @@ public class OutpostRitualProcessor
                 if (building instanceof BuildingStation station)
                 {
                     stations.add(station);
-                    TrackConnectionResult result =
-                        TrackPathConnection.arePointsConnectedByTracks((ServerLevel) marketplace.getColony().getWorld(),
+                    RouteConnectionResult result =
+                        MultimodalRouteConnection.findRoute((ServerLevel) marketplace.getColony().getWorld(),
                             claimLocation,
-                            station.getRailStartPosition(),
+                            station.getRouteStartPosition(),
                             true);
 
                     if (result.isConnected())

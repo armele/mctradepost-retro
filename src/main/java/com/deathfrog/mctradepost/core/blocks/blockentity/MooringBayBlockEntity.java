@@ -1,11 +1,14 @@
 package com.deathfrog.mctradepost.core.blocks.blockentity;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.MCTradePostMod;
+import com.deathfrog.mctradepost.api.items.datacomponent.RouteSurveyRecord;
 import com.deathfrog.mctradepost.api.tileentities.MCTradePostTileEntities;
 import com.deathfrog.mctradepost.core.inventory.MooringBayMenu;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
@@ -97,6 +100,35 @@ public class MooringBayBlockEntity extends BlockEntity implements Container, Men
         DimPos origin = new DimPos(level.dimension(), worldPosition);
         DimPos target = new DimPos(level.dimension(), destination);
         return surveys.stream().anyMatch(stack -> RouteSurveyItem.authorizes(stack, origin, target));
+    }
+
+    /**
+     * Returns the same-dimension Mooring Bays authorized by installed directional surveys.
+     *
+     * @return immutable destination positions in inventory order
+     */
+    @SuppressWarnings("null")
+    public List<BlockPos> authorizedDestinations()
+    {
+        List<BlockPos> destinations = new ArrayList<>();
+        if (level == null)
+        {
+            return List.of();
+        }
+
+        DimPos origin = new DimPos(level.dimension(), worldPosition);
+
+        for (ItemStack survey : surveys)
+        {
+            RouteSurveyRecord record = RouteSurveyItem.getRecord(survey);
+            if (record.isComplete() && record.origin().get().equals(origin)
+                && record.destination().get().dimension().equals(level.dimension()))
+            {
+                destinations.add(record.destination().get().pos());
+            }
+        }
+        
+        return List.copyOf(destinations);
     }
 
     @SuppressWarnings("null")

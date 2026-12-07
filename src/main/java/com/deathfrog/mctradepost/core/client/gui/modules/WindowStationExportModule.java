@@ -20,7 +20,7 @@ import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModul
 import com.deathfrog.mctradepost.core.colony.buildings.modules.TradeMessage;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData.TrackConnectionStatus;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData.RouteConnectionStatus;
 import com.ldtteam.blockui.Pane;
 import com.ldtteam.blockui.PaneBuilders;
 import com.ldtteam.blockui.controls.Button;
@@ -81,7 +81,7 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
         private Integer cost = null;
         private Integer quantity = null;
         private int shipDistance = -1;
-        private int trackDistance = -1;
+        private int routeDistance = -1;
         private int lastShipDay = -1;
         private boolean nsf = false;
 
@@ -101,7 +101,7 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
          */
         public boolean isEnabled()
         {
-            return destinationStation != null && ((StationView) buildingView).stationConnectionStatus(destinationStation) == TrackConnectionStatus.CONNECTED;
+            return destinationStation != null && ((StationView) buildingView).stationConnectionStatus(destinationStation) == RouteConnectionStatus.CONNECTED;
         }
 
         /**
@@ -236,11 +236,13 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                     return;
                 }
 
-                helpPane.setVisible(false);
-                exportDisplayList.setVisible(true);
-
                 final ExportGui export = potentialExportMap.get(index);
                 final StationData destinationStation = export.getDestinationStation();
+
+                if (destinationStation == null) return;
+
+                helpPane.setVisible(false);
+                exportDisplayList.setVisible(true);
 
                 final Box wrapperBox = rowPane.findPaneOfTypeByID("stationx", Box.class);
                 wrapperBox.setPosition(wrapperBox.getX(), wrapperBox.getY());
@@ -291,7 +293,7 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                 {
                     progressBar.setVisible(true);
                     exportSpecificHelp.setVisible(false);
-                    GuiUtil.drawProgressBar(wrapperBox, progressBar, export.shipDistance, export.trackDistance, 1);
+                    GuiUtil.drawProgressBar(wrapperBox, progressBar, export.shipDistance, export.routeDistance, 1);
                 }
                 else
                 {
@@ -336,10 +338,13 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
 
                 for (StationData station : stations.values())
                 {
+                    if (station == null) continue;
+
                     if (!stationView.shouldAttemptConnection(station))
                     {
                         continue;
                     }
+                    
                     if (station.isAdapterEndpoint())
                     {
                         for (TradeEndpointImportOffer offer : stationView.getEndpointOffers(station))
@@ -381,13 +386,15 @@ public class WindowStationExportModule extends AbstractModuleWindow<BuildingStat
                         {
                             exportGui.selected = true;
                             exportGui.shipDistance = export.getShipDistance();
-                            exportGui.trackDistance = export.getTrackDistance();
+                            exportGui.routeDistance = export.getRouteDistance();
                             exportGui.lastShipDay = export.getLastShipDay();
                             exportGui.nsf = export.isInsufficientFunds();
                             break;
                         }
                     }
                 }
+
+                potentialExportMap.sort((first, second) -> Boolean.compare(second.isSelected(), first.isSelected()));
             }
 
         });

@@ -81,6 +81,7 @@ import static com.minecolonies.api.util.constant.BuildingConstants.CONST_DEFAULT
  */
 public class BuildingMarketplace extends AbstractBuilding
 {
+    private static final String TAG_RITUAL_DATA = "RitualData";
     public static final String STRUCT_TAG_INVENTORY_CONTAINER = "inventory";
     public static final Logger LOGGER = LogUtils.getLogger();
 
@@ -524,6 +525,7 @@ public class BuildingMarketplace extends AbstractBuilding
      * @param compound The CompoundTag containing the serialized state of the building.
      */
     // @Override
+    @SuppressWarnings("null")
     public void deserializeNBT(@NotNull final HolderLookup.Provider provider, final CompoundTag compound)
     {
         super.deserializeNBT(provider, compound);
@@ -537,7 +539,9 @@ public class BuildingMarketplace extends AbstractBuilding
             displayShelfContents.put(contents.getPos(), contents);
         }
 
-        ritualData.deserializeNBT(NullnessBridge.assumeNonnull(provider), compound);
+        CompoundTag ritualTag = compound.contains(TAG_RITUAL_DATA, Tag.TAG_COMPOUND)
+            ? compound.getCompound(TAG_RITUAL_DATA) : compound;
+        ritualData.deserializeNBT(NullnessBridge.assumeNonnull(provider), ritualTag);
 
         syncDisplayFramesWithSavedItems();
     }
@@ -736,7 +740,8 @@ public class BuildingMarketplace extends AbstractBuilding
      * @param provider The holder lookup provider for item and block references.
      * @return The serialized CompoundTag containing the state of the building.
      */
-    // @Override
+    @SuppressWarnings("null")
+    @Override
     public CompoundTag serializeNBT(@NotNull final HolderLookup.Provider provider)
     {
         final CompoundTag compound = super.serializeNBT(provider);
@@ -744,12 +749,12 @@ public class BuildingMarketplace extends AbstractBuilding
 
         for (Map.Entry<BlockPos, DisplayCase> entry : displayShelfContents.entrySet())
         {
-            shelfTagList.add(entry.getValue().toNBT(NullnessBridge.assumeNonnull(provider)));
+            shelfTagList.add(entry.getValue().toNBT(provider));
         }
 
         compound.put(TAG_DISPLAYSHELVES, shelfTagList);
 
-        ritualData.serializeNBT(NullnessBridge.assumeNonnull(provider));
+        compound.put(TAG_RITUAL_DATA, ritualData.serializeNBT(provider));
 
         return compound;
     }

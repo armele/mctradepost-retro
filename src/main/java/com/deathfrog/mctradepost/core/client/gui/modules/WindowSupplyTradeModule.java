@@ -80,6 +80,8 @@ public class WindowSupplyTradeModule extends AbstractModuleWindow<BuildingStatio
 
                 final StationData station = stations.values().toArray(new StationData[0])[index];
 
+                if (station == null) return;
+
                 final Box wrapperBox = rowPane.findPaneOfTypeByID("stationx", Box.class);
                 wrapperBox.setPosition(wrapperBox.getX(), wrapperBox.getY());
                 wrapperBox.setSize(wrapperBox.getParent().getWidth(), wrapperBox.getHeight());

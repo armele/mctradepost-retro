@@ -14,9 +14,8 @@ import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.deathfrog.mctradepost.core.blocks.BlockTradeDock;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.FailureKind;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
@@ -33,6 +32,7 @@ public final class MultimodalRouteConnection
 {
     private static final int[] CANDIDATE_STAGES = {8, 16, 32};
     private static final int MAX_CANDIDATES_PER_TYPE = CANDIDATE_STAGES[CANDIDATE_STAGES.length - 1];
+    private static final double MODE_TRANSITION_COST = 1.0D;
 
     private MultimodalRouteConnection()
     {}
@@ -40,16 +40,16 @@ public final class MultimodalRouteConnection
     /**
      * Finds the first viable multimodal route between two positions in a level.
      * <p>A direct connection is returned when available. Otherwise the search considers progressively larger sets of nearby registered
-     * docks and interchanges, returning the least-distance route from the first candidate stage that connects the endpoints. Rail
-     * discovery observes {@code loadChunks}; road discovery only traverses loaded chunks, while water discovery may load chunks.
+     * docks and interchanges, returning the least-time route from the first candidate stage that connects the endpoints. Rail and
+     * road discovery observe {@code loadChunks}; water discovery consumes previously charted paths.
      *
      * @param level      level containing both route endpoints
      * @param start      starting position of the route
      * @param end        destination position of the route
-     * @param loadChunks whether rail pathfinding may load chunks while searching
+     * @param loadChunks whether terrestrial pathfinding may load chunks while searching
      * @return a connected result containing the segmented route, or a disconnected result when no route is available
      */
-    public static TrackConnectionResult findRoute(ServerLevel level,
+    public static RouteConnectionResult findRoute(@Nonnull ServerLevel level,
         @Nonnull BlockPos start,
         @Nonnull BlockPos end,
         boolean loadChunks)
@@ -62,27 +62,54 @@ public final class MultimodalRouteConnection
      *
      * @param allowWater whether dock-to-dock water edges may be considered
      */
-    public static TrackConnectionResult findRoute(ServerLevel level,
+    public static RouteConnectionResult findRoute(@Nonnull ServerLevel level,
         @Nonnull BlockPos start,
         @Nonnull BlockPos end,
         boolean loadChunks,
         boolean allowWater)
     {
-        final long searchStarted = System.nanoTime();
-        final Node source = endpointNode(level, start);
-        final Node destination = endpointNode(level, end);
-        final EdgeCache edgeCache = new EdgeCache(level, end, loadChunks, allowWater);
-
-        TrackRoute.Segment direct = edgeCache.get(source, destination);
-        if (direct != null)
+        try (RouteChunkLoadContext chunkContext = new RouteChunkLoadContext(loadChunks))
         {
-            edgeCache.logSummary(0, 0, 0, true, searchStarted);
-            return connectedResult(level, end, List.of(source, destination), List.of(direct), List.of(0, 1));
+            return findRoute(level, start, end, allowWater, chunkContext);
         }
+    }
 
-        final List<Node> docks = collectCandidates(level, TradeDockRegistry.get(level).docks(), start, end, NodeType.DOCK);
+    /**
+     * Finds a route while sharing temporary chunk tickets with a larger route-discovery operation.
+     *
+     * @param level level containing both endpoints
+     * @param start route start
+     * @param end route destination
+     * @param allowWater whether charted water edges may be used
+     * @param chunkContext route-scoped chunk-loading context
+     * @return connected or failed route result
+     */
+    public static RouteConnectionResult findRoute(@Nonnull ServerLevel level,
+        @Nonnull BlockPos start,
+        @Nonnull BlockPos end,
+        boolean allowWater,
+        RouteChunkLoadContext chunkContext)
+    {
+        final long searchStarted = System.nanoTime();
+        final Node source = endpointNode(level, start, chunkContext);
+        final Node destination = endpointNode(level, end, chunkContext);
+        final EdgeCache edgeCache = new EdgeCache(level, end, chunkContext, allowWater);
+
+        edgeCache.get(source, destination);
+
+        final List<Node> docks = collectCandidates(level,
+            TradeDockRegistry.get(level).docks(),
+            start,
+            end,
+            NodeType.DOCK,
+            chunkContext);
         final List<Node> interchanges =
-            collectCandidates(level, TradeInterchangeRegistry.get(level).interchanges(), start, end, NodeType.INTERCHANGE);
+            collectCandidates(level,
+                TradeInterchangeRegistry.get(level).interchanges(),
+                start,
+                end,
+                NodeType.INTERCHANGE,
+                chunkContext);
 
         int previousDockCount = -1;
         int previousInterchangeCount = -1;
@@ -100,7 +127,7 @@ public final class MultimodalRouteConnection
             nodes.addAll(interchanges.subList(0, interchangeCount));
             nodes.add(destination);
 
-            TrackConnectionResult result = searchGraph(level, start, end, nodes, edgeCache);
+            RouteConnectionResult result = searchGraph(level, start, end, nodes, edgeCache);
             if (result != null)
             {
                 edgeCache.logSummary(candidateLimit, dockCount, interchangeCount, true, searchStarted);
@@ -111,7 +138,7 @@ public final class MultimodalRouteConnection
 
         RouteFailureDiagnostic failure = edgeCache.bestFailure();
         BlockPos closest = failure == null ? start : failure.position().pos();
-        return new TrackConnectionResult(false, closest, List.of(), level.getGameTime(), null, failure);
+        return new RouteConnectionResult(false, closest, null, level.getGameTime(), failure);
     }
 
     /**
@@ -119,7 +146,7 @@ public final class MultimodalRouteConnection
      *
      * @return a connected result, or null when the destination is unreachable
      */
-    private static TrackConnectionResult searchGraph(ServerLevel level,
+    private static RouteConnectionResult searchGraph(ServerLevel level,
         BlockPos start,
         BlockPos end,
         List<Node> nodes,
@@ -127,30 +154,34 @@ public final class MultimodalRouteConnection
     {
         int destination = nodes.size() - 1;
 
-        Map<Integer, Integer> best = new HashMap<>();
+        Map<Integer, Double> best = new HashMap<>();
         Map<Integer, Previous> previous = new HashMap<>();
         @SuppressWarnings("null")
-        PriorityQueue<QueueEntry> open = new PriorityQueue<>(Comparator.comparingInt(QueueEntry::distance));
-        best.put(0, 0);
-        open.add(new QueueEntry(0, 0));
+        PriorityQueue<QueueEntry> open = new PriorityQueue<>(Comparator.comparingDouble(QueueEntry::cost));
+        best.put(0, 0.0D);
+        open.add(new QueueEntry(0, 0.0D));
 
         while (!open.isEmpty())
         {
             QueueEntry current = open.remove();
-            if (current.distance() != best.getOrDefault(current.index(), Integer.MAX_VALUE)) continue;
+            if (Double.compare(current.cost(), best.getOrDefault(current.index(), Double.MAX_VALUE)) != 0)
+            {
+                continue;
+            }
             if (current.index() == destination) break;
 
             for (int next = 0; next < nodes.size(); next++)
             {
                 if (next == current.index()) continue;
 
-                TrackRoute.Segment edge = edgeCache.get(nodes.get(current.index()), nodes.get(next));
+                TradeRoute.Segment edge = edgeCache.get(nodes.get(current.index()), nodes.get(next));
 
                 if (edge == null) continue;
 
-                int candidate = current.distance() + edge.distance();
+                double transitionCost = current.index() == 0 ? 0.0D : MODE_TRANSITION_COST;
+                double candidate = current.cost() + routingCost(edge) + transitionCost;
 
-                if (candidate < best.getOrDefault(next, Integer.MAX_VALUE))
+                if (candidate < best.getOrDefault(next, Double.MAX_VALUE))
                 {
                     best.put(next, candidate);
                     previous.put(next, new Previous(current.index(), edge));
@@ -160,7 +191,7 @@ public final class MultimodalRouteConnection
         }
 
         if (!best.containsKey(destination)) return null;
-        List<TrackRoute.Segment> segments = new ArrayList<>();
+        List<TradeRoute.Segment> segments = new ArrayList<>();
         List<Integer> routeNodes = new ArrayList<>();
         routeNodes.add(destination);
 
@@ -178,39 +209,40 @@ public final class MultimodalRouteConnection
 
     /** Builds a connected result and inserts explicit handoff segments between traversable legs. */
     @SuppressWarnings("null")
-    private static TrackConnectionResult connectedResult(ServerLevel level,
+    private static RouteConnectionResult connectedResult(ServerLevel level,
         BlockPos end,
         List<Node> nodes,
-        List<TrackRoute.Segment> segments,
+        List<TradeRoute.Segment> segments,
         List<Integer> routeNodes)
     {
-        List<TrackRoute.Segment> withHandoffs = new ArrayList<>();
+        List<TradeRoute.Segment> withHandoffs = new ArrayList<>();
         for (int i = 0; i < segments.size(); i++)
         {
             if (i > 0 && nodes.get(routeNodes.get(i)).isDock())
             {
-                withHandoffs.add(TrackRoute.Segment.dock(level.dimension(), nodes.get(routeNodes.get(i)).position()));
+                withHandoffs.add(TradeRoute.Segment.dock(level.dimension(), nodes.get(routeNodes.get(i)).position()));
             }
             else if (i > 0 && nodes.get(routeNodes.get(i)).isInterchange())
             {
-                withHandoffs.add(TrackRoute.Segment.interchange(level.dimension(), nodes.get(routeNodes.get(i)).position()));
+                withHandoffs.add(TradeRoute.Segment.interchange(level.dimension(), nodes.get(routeNodes.get(i)).position()));
             }
             withHandoffs.add(segments.get(i));
         }
 
-        TrackRoute route = new TrackRoute(withHandoffs);
-        return new TrackConnectionResult(true, end, route.firstPath(), level.getGameTime(), route);
+        TradeRoute route = new TradeRoute(withHandoffs);
+        return new RouteConnectionResult(true, end, route, level.getGameTime());
     }
 
     /**
      * Selects candidates near both endpoints and along the likely route corridor. Prefixes are intentionally useful so the same list
      * can be expanded through the 8, 16, and 32 candidate stages.
      */
-    private static List<Node> collectCandidates(ServerLevel level,
+    private static List<Node> collectCandidates(@Nonnull ServerLevel level,
         Set<BlockPos> registered,
         @Nonnull BlockPos start,
         @Nonnull BlockPos end,
-        NodeType type)
+        NodeType type,
+        RouteChunkLoadContext chunkContext)
     {
         int endpointLimit = MAX_CANDIDATES_PER_TYPE / 4;
         List<Candidate> byStart = new ArrayList<>(endpointLimit);
@@ -221,15 +253,7 @@ public final class MultimodalRouteConnection
         {
             if (pos.equals(start) || pos.equals(end)) continue;
 
-            BlockState state = level.getBlockState(pos);
-
-            @SuppressWarnings("null")
-            boolean valid = type == NodeType.DOCK ? state.is(MCTradePostMod.TRADE_DOCK.get()) :
-                state.is(MCTradePostMod.TRADE_INTERCHANGE.get());
-
-            if (!valid) continue;
-
-            Candidate candidate = new Candidate(new Node(pos, state, type), pos.distSqr(start), pos.distSqr(end));
+            Candidate candidate = new Candidate(pos.immutable(), pos.distSqr(start), pos.distSqr(end));
             insertRanked(byStart, candidate, endpointLimit, CandidateRanking.START);
             insertRanked(byEnd, candidate, endpointLimit, CandidateRanking.END);
             insertRanked(byDetour, candidate, MAX_CANDIDATES_PER_TYPE, CandidateRanking.DETOUR);
@@ -245,9 +269,68 @@ public final class MultimodalRouteConnection
             fillCandidates(selected, byDetour, stageLimit);
         }
 
-        List<Node> nodes = new ArrayList<>(selected.size());
-        for (Candidate candidate : selected) nodes.add(candidate.node());
+        List<Candidate> candidates = type == NodeType.DOCK
+            ? includeLinkedDockCandidates(level, selected, start, end)
+            : new ArrayList<>(selected);
+        List<Node> nodes = new ArrayList<>(candidates.size());
+
+        for (Candidate candidate : candidates)
+        {
+            BlockPos position = candidate.position();
+
+            if (position == null) continue;
+
+            if (!chunkContext.ensureLoaded(level, position))
+            {
+                continue;
+            }
+
+            BlockState state = level.getBlockState(position);
+
+            @SuppressWarnings("null")
+            boolean valid = type == NodeType.DOCK ? state.is(MCTradePostMod.TRADE_DOCK.get()) :
+                state.is(MCTradePostMod.TRADE_INTERCHANGE.get());
+
+            if (valid)
+            {
+                nodes.add(new Node(position, state, type));
+            }
+        }
         return nodes;
+    }
+
+    /**
+     * Keeps both endpoints of a selected saved water link in the bounded dock set so discovery can continue from the far handoff.
+     */
+    private static List<Candidate> includeLinkedDockCandidates(ServerLevel level,
+        LinkedHashSet<Candidate> selected,
+        @Nonnull BlockPos start,
+        @Nonnull BlockPos end)
+    {
+        LinkedHashSet<Candidate> expanded = new LinkedHashSet<>();
+        WaterRouteRegistry registry = WaterRouteRegistry.get(level);
+        for (Candidate candidate : selected)
+        {
+            expanded.add(candidate);
+            if (expanded.size() >= MAX_CANDIDATES_PER_TYPE)
+            {
+                break;
+            }
+            for (WaterRouteRegistry.WaterLink link : registry.linksFor(candidate.position()))
+            {
+                BlockPos companion = link.other(candidate.position());
+                if (companion.equals(start) || companion.equals(end))
+                {
+                    continue;
+                }
+                expanded.add(new Candidate(companion.immutable(), companion.distSqr(start), companion.distSqr(end)));
+                if (expanded.size() >= MAX_CANDIDATES_PER_TYPE)
+                {
+                    break;
+                }
+            }
+        }
+        return new ArrayList<>(expanded);
     }
 
     /** Inserts a candidate into a bounded ascending ranking, retaining encounter order for equal scores. */
@@ -286,7 +369,7 @@ public final class MultimodalRouteConnection
     }
 
     /** A validated graph node and its cached candidate-ranking distances. */
-    private record Candidate(Node node, double startDistance, double endDistance)
+    private record Candidate(BlockPos position, double startDistance, double endDistance)
     {
         double detour()
         {
@@ -322,27 +405,40 @@ public final class MultimodalRouteConnection
      * @return the shortest connecting segment, or {@code null} when the nodes cannot be connected
      */
     @SuppressWarnings("null")
-    private static EdgeAttempt edge(ServerLevel level, Node from, Node to, boolean loadChunks, boolean allowWater)
+    private static EdgeAttempt edge(ServerLevel level,
+        Node from,
+        Node to,
+        boolean allowWater,
+        RouteChunkLoadContext chunkContext)
     {
-        TrackConnectionResult rail = TrackPathConnection.arePointsConnectedByTracks(level, from.rail(), to.rail(), loadChunks);
-        TrackRoute.Segment best = rail.isConnected() ? TrackRoute.Segment.rail(level.dimension(), rail.path) : null;
+        RouteConnectionResult rail = RailPathfinder.findPath(level, from.rail(), to.rail(), chunkContext);
+        TradeRoute railRoute = rail.getRoute();
+        TradeRoute.Segment best = rail.isConnected() && railRoute != null && !railRoute.segments().isEmpty()
+            ? railRoute.segments().getFirst()
+            : null;
         RouteFailureDiagnostic failure = rail.failureDiagnostic;
-        ModalPathConnection.SearchResult roadSearch = ModalPathConnection.roadSearch(level, from.road(), to.road());
+        ModalPathConnection.SearchResult roadSearch = ModalPathConnection.roadSearch(level, from.road(), to.road(), chunkContext);
         List<BlockPos> road = roadSearch.path();
-        if (!road.isEmpty() && (best == null || road.size() - 1 < best.distance()))
+        TradeRoute.Segment roadSegment = road.isEmpty() ? null : TradeRoute.Segment.road(level.dimension(), road);
+        if (roadSegment != null && (best == null || routingCost(roadSegment) < routingCost(best)))
         {
-            best = TrackRoute.Segment.road(level.dimension(), road);
+            best = roadSegment;
         }
         if (road.isEmpty())
         {
             RouteFailureDiagnostic roadFailure = new RouteFailureDiagnostic(
                 new DimPos(level.dimension(), roadSearch.closestPoint()),
-                TrackRoute.SegmentType.ROAD,
+                TradeRoute.SegmentType.ROAD,
                 roadSearch.searchLimitReached() ? FailureKind.SEARCH_LIMIT_REACHED : FailureKind.PATH_ENDED);
             failure = closerFailure(failure, roadFailure, to.position());
         }
 
         if (!allowWater || !from.isDock() || !to.isDock())
+        {
+            return new EdgeAttempt(best, failure);
+        }
+
+        if (!chunkContext.ensureLoaded(level, from.position()) || !chunkContext.ensureLoaded(level, to.position()))
         {
             return new EdgeAttempt(best, failure);
         }
@@ -359,7 +455,7 @@ public final class MultimodalRouteConnection
             if (waterFrontier != null)
             {
                 RouteFailureDiagnostic waterFailure = new RouteFailureDiagnostic(
-                    new DimPos(level.dimension(), waterFrontier), TrackRoute.SegmentType.WATER, FailureKind.ROUTE_BROKEN);
+                    new DimPos(level.dimension(), waterFrontier), TradeRoute.SegmentType.WATER, FailureKind.ROUTE_BROKEN);
                 failure = closerFailure(failure, waterFailure, to.position());
             }
             return new EdgeAttempt(best, failure);
@@ -389,7 +485,10 @@ public final class MultimodalRouteConnection
         }
 
         List<BlockPos> water = link.pathFrom(from.position());
-        if (!water.isEmpty()) best = TrackRoute.Segment.water(level.dimension(), water);
+        if (!water.isEmpty())
+        {
+            best = TradeRoute.Segment.water(level.dimension(), water);
+        }
         return new EdgeAttempt(best, failure);
     }
 
@@ -407,7 +506,7 @@ public final class MultimodalRouteConnection
     }
 
     /** One graph-edge attempt and its best failed-search frontier. */
-    private record EdgeAttempt(TrackRoute.Segment segment, RouteFailureDiagnostic failure) { }
+    private record EdgeAttempt(TradeRoute.Segment segment, RouteFailureDiagnostic failure) { }
 
     /** Identifies the transport role of a route-graph node. */
     private enum NodeType
@@ -420,11 +519,15 @@ public final class MultimodalRouteConnection
      *
      * @param level    level containing the endpoint
      * @param position endpoint position
+     * @param chunkContext route-scoped chunk-loading context
      * @return a graph node representing an ordinary endpoint, dock, or interchange
      */
     @SuppressWarnings("null")
-    private static Node endpointNode(ServerLevel level, @Nonnull BlockPos position)
+    private static Node endpointNode(ServerLevel level,
+        @Nonnull BlockPos position,
+        RouteChunkLoadContext chunkContext)
     {
+        chunkContext.ensureLoaded(level, position);
         BlockState state = level.getBlockState(position);
         if (state.is(MCTradePostMod.TRADE_DOCK.get())) return new Node(position, state, NodeType.DOCK);
         if (state.is(MCTradePostMod.TRADE_INTERCHANGE.get())) return new Node(position, state, NodeType.INTERCHANGE);
@@ -495,7 +598,7 @@ public final class MultimodalRouteConnection
     private static final class EdgeCache
     {
         private final ServerLevel level;
-        private final boolean loadChunks;
+        private final RouteChunkLoadContext chunkContext;
         private final boolean allowWater;
         private final Map<EdgeKey, EdgeAttempt> edges = new HashMap<>();
         private final @Nonnull BlockPos destination;
@@ -504,15 +607,18 @@ public final class MultimodalRouteConnection
         private int hits;
         private int failedHits;
 
-        private EdgeCache(ServerLevel level, @Nonnull BlockPos destination, boolean loadChunks, boolean allowWater)
+        private EdgeCache(ServerLevel level,
+            @Nonnull BlockPos destination,
+            RouteChunkLoadContext chunkContext,
+            boolean allowWater)
         {
             this.level = level;
             this.destination = destination;
-            this.loadChunks = loadChunks;
+            this.chunkContext = chunkContext;
             this.allowWater = allowWater;
         }
 
-        private TrackRoute.Segment get(Node from, Node to)
+        private TradeRoute.Segment get(Node from, Node to)
         {
             EdgeKey key = key(from, to);
             EdgeAttempt cached = edges.get(key);
@@ -524,7 +630,7 @@ public final class MultimodalRouteConnection
             }
 
             searches++;
-            EdgeAttempt attempt = edge(level, from, to, loadChunks, allowWater);
+            EdgeAttempt attempt = edge(level, from, to, allowWater, chunkContext);
             bestFailure = closerFailure(bestFailure, attempt.failure(), destination);
             edges.put(key, attempt);
             edges.put(key(to, from), new EdgeAttempt(attempt.segment() == null ? null : reverse(attempt.segment()), null));
@@ -556,25 +662,32 @@ public final class MultimodalRouteConnection
             return new EdgeKey(new NodeKey(from.position(), from.type()), new NodeKey(to.position(), to.type()));
         }
 
-        private static TrackRoute.Segment reverse(TrackRoute.Segment segment)
+        private static TradeRoute.Segment reverse(TradeRoute.Segment segment)
         {
-            if (segment.type() == TrackRoute.SegmentType.TRANSFER || segment.type() == TrackRoute.SegmentType.DOCK ||
-                segment.type() == TrackRoute.SegmentType.INTERCHANGE)
+            if (segment.type() == TradeRoute.SegmentType.TRANSFER || segment.type() == TradeRoute.SegmentType.DOCK ||
+                segment.type() == TradeRoute.SegmentType.INTERCHANGE)
             {
                 throw new IllegalArgumentException("Only traversable graph edges can be reversed");
             }
 
             List<BlockPos> reversedPath = new ArrayList<>(segment.path());
             Collections.reverse(reversedPath);
-            return TrackRoute.Segment.traversable(segment.type(), segment.dimension(), reversedPath);
+            return TradeRoute.Segment.traversable(segment.type(), segment.dimension(), reversedPath);
         }
     }
 
-    /** Priority-queue entry associating a graph node index with its best known route distance. */
-    private record QueueEntry(int index, int distance)
+    /** Calculates estimated travel time while retaining physical distance in the selected route. */
+    private static double routingCost(TradeRoute.Segment segment)
+    {
+        double speedMultiplier = MCTPConfig.getTradeSpeedMultiplier(segment.type());
+        return segment.distance() / Math.max(1.0D, speedMultiplier);
+    }
+
+    /** Priority-queue entry associating a graph node index with its best known route cost. */
+    private record QueueEntry(int index, double cost)
     {}
 
     /** Predecessor information used to reconstruct the selected route. */
-    private record Previous(int node, TrackRoute.Segment segment)
+    private record Previous(int node, TradeRoute.Segment segment)
     {}
 }

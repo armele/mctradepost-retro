@@ -16,6 +16,7 @@ import com.minecolonies.core.network.messages.server.AbstractBuildingServerMessa
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -25,7 +26,7 @@ import org.slf4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import static com.deathfrog.mctradepost.api.util.TraceUtils.TRACE_STATION;
 
-import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
 {
@@ -48,7 +49,7 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
     private TradeAction tradeAction;
     private TradeType tradeType;
 
-    private @Nonnull StationData remoteStation;
+    private final @Nullable StationData remoteStation;
 
     /**
      * What item are we trading for.
@@ -66,23 +67,20 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
     private int quantity;
 
     /**
-     * Creates a Transfer Items request
+     * Creates a trade update. Export updates require a destination.
      *
-     * @param itemStack to be take from the player for the building
-     * @param cost  coins being exchanged for
-     * @param building  the building we're executing on.
+     * @param building building receiving the update
+     * @param action operation to perform
+     * @param tradeType type of trade
+     * @param remoteStation export destination, or null when absent
+     * @param itemStack traded item
+     * @param cost price in coins
+     * @param quantity trade quantity
      */
-    public TradeMessage(final IBuildingView building, TradeAction action, TradeType tradeType, final StationData remoteStation, final ItemStack itemStack, final int cost, final int quantity)
+    public TradeMessage(final IBuildingView building, TradeAction action, TradeType tradeType, @Nullable final StationData remoteStation, final ItemStack itemStack, final int cost, final int quantity)
     {
         super(TYPE, building);
-        if (remoteStation != null)
-        {
-            this.remoteStation = remoteStation;
-        }
-        else
-        {
-            this.remoteStation = StationData.EMPTY;
-        }
+        this.remoteStation = tradeType == TradeType.EXPORT && remoteStation != StationData.EMPTY ? remoteStation : null;
         this.itemStack = itemStack;
         this.cost = cost;
         this.tradeAction = action;
@@ -90,22 +88,33 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
         this.quantity = quantity;
     }
 
+    /**
+     * Creates a destination-free trade query.
+     *
+     * @param building building to query
+     * @param tradeType type of trade query
+     */
     public TradeMessage(final IBuildingView building, TradeType tradeType)
     {
         super(TYPE, building);
         this.tradeType = tradeType;
-        this.remoteStation = StationData.EMPTY;
+        this.remoteStation = null;
         this.itemStack = ItemStack.EMPTY;
         this.tradeAction = TradeAction.QUERY;
     }
 
+    /**
+     * Decodes a trade message and its optional destination.
+     *
+     * @param buf source network buffer
+     * @param type message type
+     */
     protected TradeMessage(final RegistryFriendlyByteBuf buf, final PlayMessageType<?> type)
     {
         super(buf, type);
 
-        StationData readStation = StationData.fromNBT(buf.readNbt());
-
-        remoteStation = readStation == null ? StationData.EMPTY : readStation;
+        CompoundTag destinationTag = buf.readBoolean() ? buf.readNbt() : null;
+        remoteStation = destinationTag == null ? null : StationData.fromNBT(destinationTag);
         itemStack = Utils.deserializeCodecMess(buf);
         cost = buf.readInt();
         quantity = buf.readInt();
@@ -113,11 +122,20 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
         tradeType = TradeType.values()[buf.readInt()];
     }
 
+    /**
+     * Encodes the trade message and writes station data only when a destination is present.
+     *
+     * @param buf destination network buffer
+     */
     @Override
     protected void toBytes(@NotNull final RegistryFriendlyByteBuf buf)
     {
         super.toBytes(buf);
-        buf.writeNbt(remoteStation.toNBT());
+        buf.writeBoolean(remoteStation != null);
+        if (remoteStation != null)
+        {
+            buf.writeNbt(remoteStation.toNBT());
+        }
         Utils.serializeCodecMess(buf, itemStack);
         buf.writeInt(cost);
         buf.writeInt(quantity);
@@ -125,27 +143,37 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
         buf.writeInt(tradeType.ordinal());
     }
 
+    /**
+     * Applies a trade update or refreshes trade views. Export updates without a destination are ignored.
+     *
+     * @param ctxIn payload context
+     * @param player requesting player
+     * @param colony colony owning the building
+     * @param building target building
+     */
     @Override
     protected void onExecute(final IPayloadContext ctxIn, final ServerPlayer player, final IColony colony, final IBuilding building)
     {
+        final StationData localStationData = remoteStation;
+
         switch (tradeType)
         {
             case EXPORT:
-                if (building.hasModule(MCTPBuildingModules.EXPORTS))
+                if (localStationData != null && building.hasModule(MCTPBuildingModules.EXPORTS))
                 {
                     if (tradeAction == TradeAction.REMOVE)
                     {
                         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Executing TradeMessage to remove export."));
-                        building.getModule(MCTPBuildingModules.EXPORTS).removeExport(remoteStation, itemStack);
+                        building.getModule(MCTPBuildingModules.EXPORTS).removeExport(localStationData, itemStack);
                     }
                     else
                     {
-                        if (building instanceof BuildingStation station && !station.shouldAttemptConnection(remoteStation))
+                        if (building instanceof BuildingStation station && !station.shouldAttemptConnection(localStationData))
                         {
                             return;
                         }
                         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Executing TradeMessage to add export."));
-                        building.getModule(MCTPBuildingModules.EXPORTS).addExport(remoteStation, new ItemStorage(itemStack, quantity), cost);
+                        building.getModule(MCTPBuildingModules.EXPORTS).addExport(localStationData, new ItemStorage(itemStack, quantity), cost);
                     }
                     notifyConnectedStations(building, player, true, true);
                 }
@@ -190,8 +218,8 @@ public class TradeMessage extends AbstractBuildingServerMessage<IBuilding>
 
                 if (station.shouldAttemptConnection(remoteStationData) &&
                     remoteStationData.getStation() != null &&
-                    station.getTrackConnectionResult(remoteStationData) != null &&
-                    station.getTrackConnectionResult(remoteStationData).connected)
+                    station.getRouteConnectionResult(remoteStationData) != null &&
+                    station.getRouteConnectionResult(remoteStationData).connected)
                 {
                     ITradeCapable remoteStation = remoteStationData.getStation();
                     IColony colony = remoteStation.getColony();

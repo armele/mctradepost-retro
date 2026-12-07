@@ -16,16 +16,19 @@ import com.minecolonies.api.util.Utils;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.resources.ResourceLocation;
 
 public class ResortGuestListModuleView extends AbstractBuildingModuleView
 {
     private final List<Vacationer> guests = new ArrayList<>();
+    private final List<ExternalResortGuestView> externalGuests = new ArrayList<>();
 
     @Override
     public void deserialize(@NotNull RegistryFriendlyByteBuf buf)
     {
         guests.clear();
+        externalGuests.clear();
 
         int count = buf.readInt();
 
@@ -73,6 +76,28 @@ public class ResortGuestListModuleView extends AbstractBuildingModuleView
 
             guests.add(vacationer);
         }
+
+        int externalCount = buf.readInt();
+        for (int i = 0; i < externalCount; i++)
+        {
+            java.util.UUID visitId = buf.readUUID();
+            Component displayName = ComponentSerialization.STREAM_CODEC.decode(buf);
+            int stateOrdinal = buf.readInt();
+            com.deathfrog.mctradepost.api.resort.ResortVisitState[] states =
+                com.deathfrog.mctradepost.api.resort.ResortVisitState.values();
+            com.deathfrog.mctradepost.api.resort.ResortVisitState state =
+                stateOrdinal >= 0 && stateOrdinal < states.length
+                    ? states[stateOrdinal]
+                    : com.deathfrog.mctradepost.api.resort.ResortVisitState.PROVIDER_ERROR;
+            boolean physical = buf.readBoolean();
+            int demandCount = buf.readInt();
+            List<net.minecraft.world.item.ItemStack> demands = new ArrayList<net.minecraft.world.item.ItemStack>();
+            for (int j = 0; j < demandCount; j++)
+            {
+                demands.add(Utils.deserializeCodecMess(buf));
+            }
+            externalGuests.add(new ExternalResortGuestView(visitId, displayName, state, List.copyOf(demands), physical));
+        }
     }
 
     @Override
@@ -108,5 +133,15 @@ public class ResortGuestListModuleView extends AbstractBuildingModuleView
     public List<Vacationer> getGuests()
     {
         return guests;
+    }
+
+    /**
+     * Returns external guests received from the server.
+     *
+     * @return external guest display entries
+     */
+    public List<ExternalResortGuestView> getExternalGuests()
+    {
+        return externalGuests;
     }
 }

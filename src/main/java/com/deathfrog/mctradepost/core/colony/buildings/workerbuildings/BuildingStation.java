@@ -2,6 +2,7 @@ package com.deathfrog.mctradepost.core.colony.buildings.workerbuildings;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,9 +17,15 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.advancements.MCTPAdvancementTriggers;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointDescriptor;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointSourceResult;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointConnectionState;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointAvailability;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointWakeProvider;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointWakeProviders;
 import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.api.colony.buildings.jobs.MCTPModJobs;
 import com.deathfrog.mctradepost.api.entity.GhostCartEntity;
@@ -37,13 +44,14 @@ import com.deathfrog.mctradepost.core.colony.requestsystem.IRequestSatisfaction;
 import com.deathfrog.mctradepost.core.colony.requestsystem.resolvers.TrainDeliveryResolver;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.ITradeCapable;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.NativeTradeTransactionLedger;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RegisteredEndpointReconciler;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RoundRobinValidationQueue;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.FailureKind;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.DimPos;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRoute;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackRouteConnection;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TradeRoute;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.ICitizenData;
@@ -134,7 +142,9 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     private static final String TAG_CONNECTION_CLOSEST = "closest";
     private static final String TAG_CONNECTION_PATH = "path";
     private static final String TAG_CONNECTION_ROUTE = "route";
+    private static final String TAG_CONNECTION_EXTERNAL_ANCHOR = "externalAnchor";
     private static final String TAG_CONNECTION_FAILURE = "failure";
+    private static final String TAG_CONNECTION_DISCOVERY_FAILURES = "discovery_failures";
     private static final String TAG_CONNECTION_ATTEMPTS = "connection_attempts";
     private static final String TAG_FAILURE_POSITION = "position";
     private static final String TAG_FAILURE_MODE = "mode";
@@ -159,9 +169,12 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     private final java.util.Set<StationData> connectionAttempts = ConcurrentHashMap.newKeySet();
 
     /**
-     * Map of track connection results for other trade capable buildings (by station data).
+     * Map of route connection results for other trade capable buildings (by station data).
      */
-    private Map<StationData, TrackConnectionResult> connectionresults = new HashMap<>();
+    private Map<StationData, RouteConnectionResult> routeConnectionResults = new HashMap<>();
+
+    /** Transient fair rotation of native and externally registered route destinations. */
+    private final RoundRobinValidationQueue<StationData> routeValidationQueue = new RoundRobinValidationQueue<>();
 
     /**
      * Queue of payment requests to other stations
@@ -218,9 +231,53 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      *
      * @return mutable cached route results keyed by destination station data
      */
-    public Map<StationData, TrackConnectionResult> getConnectionResults()
+    public Map<StationData, RouteConnectionResult> getConnectionResults()
     {
-        return connectionresults;
+        return routeConnectionResults;
+    }
+
+    /**
+     * Reconciles the transient validation rotation with all currently eligible native and external destinations.
+     *
+     * @param candidates complete collection of eligible destinations
+     */
+    public void reconcileRouteValidationCandidates(Collection<StationData> candidates)
+    {
+        routeValidationQueue.reconcile(candidates);
+    }
+
+    /**
+     * Selects the next due destination from the fair validation rotation.
+     *
+     * @param now current game time
+     * @param validationFrequency normal validation interval in ticks
+     * @return next destination due for discovery or validation, or {@code null} when none is due
+     */
+    public @Nullable StationData pollNextRouteValidation(long now, long validationFrequency)
+    {
+        return routeValidationQueue.poll(candidate ->
+        {
+            RouteConnectionResult result = routeConnectionResults.get(candidate);
+            return result == null || result.ageOfCheck(now) >= result.retryDelay(validationFrequency);
+        });
+    }
+
+    /**
+     * Removes a cached route result and places its destination at the front of the validation rotation.
+     * The stationmaster will process it after the normal validation cooldown.
+     *
+     * @param destination destination whose route should be refreshed
+     */
+    public void queueRouteRefresh(StationData destination)
+    {
+        routeConnectionResults.remove(destination);
+        routeValidationQueue.prioritize(destination);
+        markDirty();
+        BuildingStationConnectionModule module = getModule(MCTPBuildingModules.STATION_CONNECTION);
+        if (module != null)
+        {
+            module.markDirty();
+        }
     }
 
     /**
@@ -231,6 +288,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     {
         stations.clear();
         connectionAttempts.clear();
+        routeValidationQueue.clear();
     }
 
     /**
@@ -263,6 +321,28 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         stations.put(sdata.getDimensionalPosition(), sdata);
         markDirty();
         // LOGGER.info("Adding station to building: {}. There are now {} stations with data recorded.", sdata, stations.size());
+    }
+
+    /**
+     * Reconciles durable external endpoint identities into this station's visible destination list without selecting them or starting
+     * route discovery.
+     *
+     * @return number of newly visible external endpoints
+     */
+    public int reconcileRegisteredEndpoints()
+    {
+        int added = RegisteredEndpointReconciler.reconcile(stations, getColony().getDimension(),
+            TradeEndpointRegistry.getDiscoverableEndpoints());
+        if (added > 0)
+        {
+            markDirty();
+            BuildingStationConnectionModule module = getModule(MCTPBuildingModules.STATION_CONNECTION);
+            if (module != null)
+            {
+                module.markDirty();
+            }
+        }
+        return added;
     }
 
     /**
@@ -343,21 +423,22 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         if (enabled)
         {
             connectionAttempts.add(station);
-            TrackConnectionResult existingResult = connectionresults.get(station);
+            RouteConnectionResult existingResult = routeConnectionResults.get(station);
             if (existingResult != null && !existingResult.isConnected())
             {
-                connectionresults.remove(station);
+                routeConnectionResults.remove(station);
             }
         }
         else
         {
             connectionAttempts.remove(station);
+            routeValidationQueue.remove(station);
             BuildingStationExportModule exports = getModule(MCTPBuildingModules.EXPORTS);
             boolean shipmentActive = exports != null && exports.getExports().stream()
                 .anyMatch(export -> export.getShipDistance() >= 0 && export.getDestinationStationData().equals(station));
             if (!shipmentActive)
             {
-                connectionresults.remove(station);
+                routeConnectionResults.remove(station);
             }
             if (station.isAdapterEndpoint())
             {
@@ -426,11 +507,11 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 {
                     continue;
                 }
-                TrackConnectionResult adapterResult = getTrackConnectionResult(remoteStation);
+                RouteConnectionResult adapterResult = getRouteConnectionResult(remoteStation);
                 if (shouldAttemptConnection(remoteStation)
-                    && (adapterResult == null || (adapterResult.connected && !adapterResult.hasUsableRouteData())))
+                    && adapterResult != null && adapterResult.connected && !adapterResult.hasUsableRouteData())
                 {
-                    putTrackConnectionResult(remoteStation, TrackRouteConnection.findRoute(this, remoteStation, true));
+                    routeConnectionResults.remove(remoteStation);
                     markTradesDirty();
                 }
                 continue;
@@ -466,30 +547,19 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 continue;
             }
 
-            // Restore track connection information if not present (for example, after restoring from a save)
-            TrackConnectionResult tcr = getTrackConnectionResult(remoteStation);
+            // Restore route connection information if not present (for example, after restoring from a save)
+            RouteConnectionResult tcr = getRouteConnectionResult(remoteStation);
             if (!shouldAttemptConnection(remoteStation))
             {
-                connectionresults.remove(remoteStation);
+                routeConnectionResults.remove(remoteStation);
+                routeValidationQueue.remove(remoteStation);
             }
-            else if (tcr == null)
+            else if (tcr != null && tcr.connected && !tcr.hasUsableRouteData())
             {
                 TraceUtils.dynamicTrace(TRACE_STATION,
-                    () -> LOGGER.info("Colony {} - no track connection result between station {} and remote station {}. Repairing.", 
+                    () -> LOGGER.info("Colony {} - connected route result between station {} and remote station {} has no reusable route data. Queuing rediscovery.",
                     building.getColony().getID(), building.getPosition(), remoteStation));
-
-                TrackConnectionResult trackConnectionResult = TrackRouteConnection.findRoute(this, remoteStation, true);
-                putTrackConnectionResult(remoteStation, trackConnectionResult);
-                markTradesDirty();
-            } 
-            else if (tcr.connected && !tcr.hasUsableRouteData())
-            {
-                TraceUtils.dynamicTrace(TRACE_STATION,
-                    () -> LOGGER.info("Colony {} - allegedly connected track connection result between station {} and remote station {} has neither legacy path nor segmented route data. Repairing.",
-                    building.getColony().getID(), building.getPosition(), remoteStation));
-
-                TrackConnectionResult trackConnectionResult = TrackRouteConnection.findRoute(this, remoteStation, true);
-                putTrackConnectionResult(remoteStation, trackConnectionResult);
+                routeConnectionResults.remove(remoteStation);
                 markTradesDirty();
             }
         }
@@ -499,7 +569,8 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     {
         stations.remove(station.getDimensionalPosition());
         connectionAttempts.remove(station);
-        connectionresults.remove(station);
+        routeConnectionResults.remove(station);
+        routeValidationQueue.remove(station);
     }
 
     /**
@@ -552,6 +623,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     public void onColonyTick(@NotNull final IColony colony)
     {
         handleTourists();
+        reconcileRegisteredEndpoints();
         validateStations();
 
         for (IBuildingModule module : this.modules)
@@ -711,7 +783,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         ListTag attemptTagList = new ListTag();
         for (StationData station : connectionAttempts)
         {
-            attemptTagList.add(station.toNBT());
+            if (!BlockPos.ZERO.equals(station.getBuildingPosition()))
+            {
+                attemptTagList.add(station.toNBT());
+            }
         }
         compound.put(TAG_CONNECTION_ATTEMPTS, attemptTagList);
         compound.put(NativeTradeTransactionLedger.NBT_TAG, tradeTransactionLedger.serializeNBT());
@@ -730,7 +805,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Deserializes the state of the building from NBT, including the list of stations.
+     * Restores the building from NBT and schedules a save if invalid station entries are discarded.
      * 
      * @param provider The holder lookup provider for item and block references.
      * @param compound The compound tag containing the serialized state of the building.
@@ -741,10 +816,12 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         super.deserializeNBT(provider, compound);
 
         stations.clear();
-        connectionresults.clear();
+        routeConnectionResults.clear();
         connectionAttempts.clear();
+        routeValidationQueue.clear();
         tradeTransactionLedger.deserializeNBT(compound.getCompound(NativeTradeTransactionLedger.NBT_TAG), getColony().getDay());
 
+        boolean discardedInvalidStation = false;
         ListTag stationTagList = compound.getList(TAG_STATIONS, Tag.TAG_COMPOUND);
         for (int i = 0; i < stationTagList.size(); ++i)
         {
@@ -758,9 +835,13 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             else
             {
                 MCTradePostMod.LOGGER.warn("Failed to deserialize station data from tag: {}", stationTag);
+                discardedInvalidStation = true;
             }
         }
-        deserializeConnectionResults(compound.getList(TAG_CONNECTION_RESULTS, Tag.TAG_COMPOUND));
+        if (deserializeConnectionResults(compound.getList(TAG_CONNECTION_RESULTS, Tag.TAG_COMPOUND)))
+        {
+            discardedInvalidStation = true;
+        }
 
         if (compound.contains(TAG_CONNECTION_ATTEMPTS, Tag.TAG_LIST))
         {
@@ -772,11 +853,15 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 {
                     connectionAttempts.add(station);
                 }
+                else
+                {
+                    discardedInvalidStation = true;
+                }
             }
         }
         else
         {
-            for (Map.Entry<StationData, TrackConnectionResult> entry : connectionresults.entrySet())
+            for (Map.Entry<StationData, RouteConnectionResult> entry : routeConnectionResults.entrySet())
             {
                 if (entry.getValue() != null && entry.getValue().isConnected())
                 {
@@ -790,11 +875,16 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             trainDeliveryResolverToken =
                 StandardFactoryController.getInstance().deserializeTag(provider, compound.getCompound(NBT_TDR_TOKEN));
         }
+
+        if (discardedInvalidStation)
+        {
+            markDirty();
+        }
     }
 
     /**
      * Serializes the current building state for its client view, including known stations, connection status, transport modes, and
-     * non-origin route dimensions.
+     * non-origin route dimensions, and external endpoint wake eligibility.
      *
      * @param buf      The buffer to serialize the state of the building into.
      * @param fullSync Whether or not to serialize the full state of the building, or just the delta.
@@ -812,12 +902,28 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             buf.writeBoolean(attemptConnection);
             ITradeEndpoint endpoint = station.getValue().getEndpoint();
             Component displayName = endpoint == null ? null : endpoint.getTradeEndpointDisplayName();
+            TradeEndpointDescriptor descriptor = station.getValue().isAdapterEndpoint()
+                ? TradeEndpointRegistry.getDescriptor(station.getValue().getGlobalPosition()) : null;
+            if (displayName == null && descriptor != null)
+            {
+                displayName = Component.literal(descriptor.displayName());
+            }
             if (displayName == null)
             {
-                displayName = Component.literal("Trade endpoint " + station.getValue().getColonyId() + " at "
+                displayName = Component.literal("Trade endpoint at " + station.getValue().getDimension().location() + " "
                     + station.getValue().getBuildingPosition().toShortString());
             }
             ComponentSerialization.STREAM_CODEC.encode(buf, displayName);
+            TradeEndpointAvailability availability = endpoint == null
+                ? TradeEndpointAvailability.UNAVAILABLE
+                : endpoint.isOpenForTrade() ? TradeEndpointAvailability.OPEN : TradeEndpointAvailability.CLOSED;
+            buf.writeEnum(availability);
+            TradeEndpointWakeProvider wakeProvider = TradeEndpointWakeProviders.find(descriptor);
+            RouteConnectionResult wakeRoute = getRouteConnectionResult(station.getValue());
+            buf.writeBoolean(wakeProvider != null && availability != TradeEndpointAvailability.OPEN
+                && wakeRoute != null && wakeRoute.isConnected()
+                && attemptConnection && getColony().getWorld() instanceof ServerLevel serverLevel
+                && wakeProvider.mayWake(serverLevel.getServer(), descriptor, new StationData(this)));
             List<TradeEndpointImportOffer> offers = endpoint != null && station.getValue().isAdapterEndpoint()
                 ? endpoint.getImportOffers() : List.of();
             buf.writeVarInt(offers.size());
@@ -837,16 +943,16 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             }
         }
 
-        buf.writeInt(connectionresults.size());
+        buf.writeInt(routeConnectionResults.size());
 
-        for (final Map.Entry<StationData, TrackConnectionResult> e : connectionresults.entrySet())
+        for (final Map.Entry<StationData, RouteConnectionResult> e : routeConnectionResults.entrySet())
         {
             buf.writeNbt(e.getKey().toNBT());       // key
             buf.writeBoolean(e.getValue().connected);     // value
-            TrackRoute route = e.getValue().getRoute();
-            List<TrackRoute.SegmentType> modes = route == null ? List.of() : route.transportModes();
+            TradeRoute route = e.getValue().getRoute();
+            List<TradeRoute.SegmentType> modes = route == null ? List.of() : route.transportModes();
             buf.writeVarInt(modes.size());
-            for (TrackRoute.SegmentType mode : modes)
+            for (TradeRoute.SegmentType mode : modes)
             {
                 if (mode == null)
                 {
@@ -878,15 +984,15 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Records the track connection result for a given station.
+     * Records the route connection result for a given station.
      *
-     * @param stationData The station data for which the track connection result is being recorded.
-     * @param result      The result of the track connection, which includes whether the connection is successful, the closest point on
-     *                    the track, and the path of the track connection.
+     * @param stationData The station data for which the route connection result is being recorded.
+     * @param result      The result of the route connection, which includes whether the connection is successful, the closest point on
+     *                    the track, and the path of the route connection.
      */
-    public void putTrackConnectionResult(StationData stationData, TrackConnectionResult result)
+    public void putRouteConnectionResult(StationData stationData, RouteConnectionResult result)
     {
-        connectionresults.put(stationData, result);
+        routeConnectionResults.put(stationData, result);
         BuildingStationConnectionModule module = this.getModule(MCTPBuildingModules.STATION_CONNECTION);
         if (module != null)
         {
@@ -896,7 +1002,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Serializes cached track connection results so station connection status and dimension-aware routes survive restarts.
+     * Serializes cached route connection results so station connection status and dimension-aware routes survive restarts.
      *
      * @return NBT list containing connection results keyed by station data
      */
@@ -904,10 +1010,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     private @Nonnull ListTag serializeConnectionResults()
     {
         ListTag list = new ListTag();
-        for (Map.Entry<StationData, TrackConnectionResult> entry : connectionresults.entrySet())
+        for (Map.Entry<StationData, RouteConnectionResult> entry : routeConnectionResults.entrySet())
         {
             StationData stationData = entry.getKey();
-            TrackConnectionResult result = entry.getValue();
+            RouteConnectionResult result = entry.getValue();
             if (stationData == null || result == null || BlockPos.ZERO.equals(stationData.getBuildingPosition()))
             {
                 continue;
@@ -917,18 +1023,22 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             tag.put(TAG_CONNECTION_STATION, stationData.toNBT());
             tag.putBoolean(TAG_CONNECTION_CONNECTED, result.connected);
             tag.putLong(TAG_CONNECTION_LAST_CHECKED, result.lastChecked);
+            tag.putInt(TAG_CONNECTION_DISCOVERY_FAILURES, result.getConsecutiveDiscoveryFailures());
 
             if (result.closestPoint != null)
             {
                 BlockPosUtil.write(tag, TAG_CONNECTION_CLOSEST, result.closestPoint);
             }
 
-            tag.put(TAG_CONNECTION_PATH, writeBlockPosList(result.path));
-            TrackRoute route = result.getRoute();
+            TradeRoute route = result.getRoute();
 
             if (route != null)
             {
                 tag.put(TAG_CONNECTION_ROUTE, writeRoute(route));
+            }
+            if (result.externalAdmissionAnchor != null)
+            {
+                BlockPosUtil.write(tag, TAG_CONNECTION_EXTERNAL_ANCHOR, result.externalAdmissionAnchor);
             }
 
             if (result.failureDiagnostic != null)
@@ -946,12 +1056,15 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Restores cached track connection results from NBT.
+     * Restores cached route connection results from NBT.
      *
      * @param list serialized connection-result list
+     * @return whether a result was discarded because its station data was invalid
      */
-    private void deserializeConnectionResults(ListTag list)
+    @SuppressWarnings("null")
+    private boolean deserializeConnectionResults(ListTag list)
     {
+        boolean discardedInvalidStation = false;
         for (int i = 0; i < list.size(); i++)
         {
             CompoundTag tag = list.getCompound(i);
@@ -959,6 +1072,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             if (stationData == null)
             {
                 MCTradePostMod.LOGGER.warn("Skipping connection result with invalid station data: {}", tag);
+                discardedInvalidStation = true;
                 continue;
             }
 
@@ -968,13 +1082,24 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 ? BlockPosUtil.read(tag, TAG_CONNECTION_CLOSEST)
                 : stationData.getBuildingPosition();
             List<BlockPos> path = readBlockPosList(tag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
-            TrackRoute route = tag.contains(TAG_CONNECTION_ROUTE, Tag.TAG_COMPOUND)
+            TradeRoute route = tag.contains(TAG_CONNECTION_ROUTE, Tag.TAG_COMPOUND)
                 ? readRoute(tag.getCompound(TAG_CONNECTION_ROUTE))
                 : null;
+            if (route == null && !path.isEmpty())
+            {
+                route = TradeRoute.singleDimension(stationData.getDimension(), path);
+            }
             RouteFailureDiagnostic failure = readFailureDiagnostic(tag.getCompound(TAG_CONNECTION_FAILURE));
 
-            connectionresults.put(stationData, new TrackConnectionResult(connected, closest, path, lastChecked, route, failure));
+            RouteConnectionResult result = new RouteConnectionResult(connected, closest, route, lastChecked, failure);
+            if (tag.contains(TAG_CONNECTION_EXTERNAL_ANCHOR, Tag.TAG_COMPOUND))
+            {
+                result.externalAdmissionAnchor = BlockPosUtil.read(tag, TAG_CONNECTION_EXTERNAL_ANCHOR);
+            }
+            result.setConsecutiveDiscoveryFailures(tag.getInt(TAG_CONNECTION_DISCOVERY_FAILURES));
+            routeConnectionResults.put(stationData, result);
         }
+        return discardedInvalidStation;
     }
 
     private static RouteFailureDiagnostic readFailureDiagnostic(CompoundTag tag)
@@ -990,7 +1115,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         }
         try
         {
-            TrackRoute.SegmentType mode = TrackRoute.SegmentType.valueOf(tag.getString(TAG_FAILURE_MODE));
+            TradeRoute.SegmentType mode = TradeRoute.SegmentType.valueOf(tag.getString(TAG_FAILURE_MODE));
             FailureKind reason = FailureKind.valueOf(tag.getString(TAG_FAILURE_REASON));
             return new RouteFailureDiagnostic(position, mode, reason);
         }
@@ -1048,17 +1173,17 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Serializes a dimension-aware track route.
+     * Serializes a dimension-aware trade route.
      *
      * @param route route to serialize
      * @return compound tag containing route segments
      */
     @SuppressWarnings("null")
-    private static @Nonnull CompoundTag writeRoute(TrackRoute route)
+    private static @Nonnull CompoundTag writeRoute(TradeRoute route)
     {
         CompoundTag routeTag = new CompoundTag();
         ListTag segmentList = new ListTag();
-        for (TrackRoute.Segment segment : route.segments())
+        for (TradeRoute.Segment segment : route.segments())
         {
             CompoundTag segmentTag = new CompoundTag();
             segmentTag.putString(TAG_ROUTE_SEGMENT_TYPE, segment.type().name());
@@ -1079,61 +1204,73 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Deserializes a dimension-aware track route.
+     * Deserializes a dimension-aware trade route.
      *
      * @param routeTag serialized route tag
      * @return restored route, or null when no valid segments were found
      */
     @SuppressWarnings("null")
-    private static TrackRoute readRoute(CompoundTag routeTag)
+    private static TradeRoute readRoute(CompoundTag routeTag)
     {
-        List<TrackRoute.Segment> segments = new ArrayList<>();
+        List<TradeRoute.Segment> segments = new ArrayList<>();
         ListTag segmentList = routeTag.getList(TAG_ROUTE_SEGMENTS, Tag.TAG_COMPOUND);
         for (int i = 0; i < segmentList.size(); i++)
         {
             CompoundTag segmentTag = segmentList.getCompound(i);
-            TrackRoute.SegmentType type;
+            TradeRoute.SegmentType type;
             try
             {
-                type = TrackRoute.SegmentType.valueOf(segmentTag.getString(TAG_ROUTE_SEGMENT_TYPE));
+                type = TradeRoute.SegmentType.valueOf(segmentTag.getString(TAG_ROUTE_SEGMENT_TYPE));
             }
             catch (IllegalArgumentException exception)
             {
                 LOGGER.warn("Skipping unknown route segment type '{}'.", segmentTag.getString(TAG_ROUTE_SEGMENT_TYPE));
                 continue;
             }
-            if (type == TrackRoute.SegmentType.TRANSFER)
+            if (type == TradeRoute.SegmentType.TRANSFER)
             {
                 DimPos from = readDimPos(segmentTag.getCompound(TAG_ROUTE_SEGMENT_TRANSFER_FROM));
                 DimPos to = readDimPos(segmentTag.getCompound(TAG_ROUTE_SEGMENT_TRANSFER_TO));
                 if (from != null && to != null)
                 {
-                    segments.add(TrackRoute.Segment.transfer(from, to));
+                    segments.add(TradeRoute.Segment.transfer(from, to));
                 }
             }
-            else if (type == TrackRoute.SegmentType.DOCK)
+            else if (type == TradeRoute.SegmentType.DOCK)
             {
                 ResourceKey<Level> dimension = readDimension(segmentTag.getString(BuildingUtil.TAG_DIMENSION));
                 List<BlockPos> path = readBlockPosList(segmentTag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
-                if (dimension != null && !path.isEmpty()) segments.add(TrackRoute.Segment.dock(dimension, path.getFirst()));
+                if (dimension != null && !path.isEmpty())
+                {
+                    segments.add(TradeRoute.Segment.dock(dimension, path.getFirst()));
+                }
             }
-            else if (type == TrackRoute.SegmentType.INTERCHANGE)
+            else if (type == TradeRoute.SegmentType.INTERCHANGE)
             {
                 ResourceKey<Level> dimension = readDimension(segmentTag.getString(BuildingUtil.TAG_DIMENSION));
                 List<BlockPos> path = readBlockPosList(segmentTag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
-                if (dimension != null && !path.isEmpty()) segments.add(TrackRoute.Segment.interchange(dimension, path.getFirst()));
+                if (dimension != null && !path.isEmpty())
+                {
+                    segments.add(TradeRoute.Segment.interchange(dimension, path.getFirst()));
+                }
             }
-            else if (type == TrackRoute.SegmentType.MOORING)
+            else if (type == TradeRoute.SegmentType.MOORING)
             {
                 ResourceKey<Level> dimension = readDimension(segmentTag.getString(BuildingUtil.TAG_DIMENSION));
                 List<BlockPos> path = readBlockPosList(segmentTag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
-                if (dimension != null && !path.isEmpty()) segments.add(TrackRoute.Segment.mooring(dimension, path.getFirst()));
+                if (dimension != null && !path.isEmpty())
+                {
+                    segments.add(TradeRoute.Segment.mooring(dimension, path.getFirst()));
+                }
             }
-            else if (type == TrackRoute.SegmentType.AIR_TRANSIT)
+            else if (type == TradeRoute.SegmentType.AIR_TRANSIT)
             {
                 ResourceKey<Level> dimension = readDimension(segmentTag.getString(BuildingUtil.TAG_DIMENSION));
                 List<BlockPos> path = readBlockPosList(segmentTag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
-                if (dimension != null && path.size() >= 2) segments.add(TrackRoute.Segment.airTransit(dimension, path.getFirst(), path.getLast()));
+                if (dimension != null && path.size() >= 2)
+                {
+                    segments.add(TradeRoute.Segment.airTransit(dimension, path.getFirst(), path.getLast()));
+                }
             }
             else
             {
@@ -1141,11 +1278,11 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 List<BlockPos> path = readBlockPosList(segmentTag.getList(TAG_CONNECTION_PATH, Tag.TAG_COMPOUND));
                 if (dimension != null && !path.isEmpty())
                 {
-                    segments.add(TrackRoute.Segment.traversable(type, dimension, path));
+                    segments.add(TradeRoute.Segment.traversable(type, dimension, path));
                 }
             }
         }
-        return segments.isEmpty() ? null : new TrackRoute(segments);
+        return segments.isEmpty() ? null : new TradeRoute(segments);
     }
 
     /**
@@ -1201,25 +1338,25 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     }
 
     /**
-     * Retrieves the track connection result for a given station data object.
+     * Retrieves the route connection result for a given station data object.
      *
-     * @param stationData The station data for which the track connection result is being retrieved.
-     * @return The track connection result, which includes whether the connection is successful, the closest point on the track, and
-     *         the path of the track connection.
+     * @param stationData The station data for which the route connection result is being retrieved.
+     * @return The route connection result, which includes whether the connection is successful, the closest point on the track, and
+     *         the path of the route connection.
      */
-    public TrackConnectionResult getTrackConnectionResult(StationData stationData)
+    public RouteConnectionResult getRouteConnectionResult(StationData stationData)
     {
-        return connectionresults.get(stationData);
+        return routeConnectionResults.get(stationData);
     }
 
     /**
-     * Retrieves the BlockPos of the starting point of the rail network for this train station. If there is no starting point
+     * Retrieves the physical route-search starting position for this station. If there is no starting point
      * specified, the position of the building itself is returned. If there are multiple starting points specified in the building's
      * NBT, the first one is used. A warning will be logged if there are multiple starting points found.
      * 
-     * @return The BlockPos of the starting point of the rail network for this train station.
+     * @return route-search starting position
      */
-    public BlockPos getRailStartPosition()
+    public BlockPos getRouteStartPosition()
     {
         List<BlockPos> locations = getLocationsFromTag(STATION_START);
         if (locations.isEmpty())
@@ -1283,10 +1420,9 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             {
                 TraceUtils.dynamicTrace(TRACE_STATION,
                     () -> LOGGER.info("Shipment {} is waiting for its destination endpoint to register.", exportData.getShipmentId()));
-                if (exports != null)
-                {
-                    exports.deferCancellation(exportData);
-                }
+                exportData.setSettlementPending(true);
+                exportData.discardCart();
+                markTradesDirty();
                 return;
             }
 
@@ -1304,7 +1440,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             () -> LOGGER.info("Shipment completed of {} for {} at {}",
                 exportData.getTradeItem().getItem(),
                 exportData.getCost(),
-                remoteEndpoint.getTradeEndpointPosition()));
+                remoteEndpoint.getTradeEndpointIdentity().pos()));
 
         @Nonnull ItemStack finalPayment = NullnessBridge.assumeNonnull(ItemStack.EMPTY);
 
@@ -1324,10 +1460,15 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             markTradesDirty();
         }
 
+        TradeEndpointShipment endpointShipment = exportData.createEndpointShipment(new StationData(this));
         if (!exportData.isShipmentAccepted())
         {
-            if (!remoteEndpoint.acceptShipment(exportData.getTransactionId(), exportData.getTradeItem()))
+            if (!remoteEndpoint.acceptShipment(endpointShipment))
             {
+                if (exportData.getDestinationStationData().isAdapterEndpoint())
+                {
+                    return;
+                }
                 remoteEndpoint.releasePayment(exportData.getTransactionId(), exportData.getCost());
                 MCTPInventoryUtils.insertOrDropByQuantity(this, exportData.getTradeItem());
                 exportData.setShipDistance(-1);
@@ -1428,16 +1569,17 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
                 });
         }
 
-        remoteEndpoint.onShipmentDelivered(exportData.getTransactionId());
+        remoteEndpoint.onShipmentDelivered(endpointShipment);
         this.onShipmentDelivered(exportData);
 
         TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Resetting export."));
 
+        exportData.setSettlementPending(false);
         exportData.setShipDistance(-1);
         exportData.resetTransactionState();
         if (!shouldAttemptConnection(exportData.getDestinationStationData()))
         {
-            connectionresults.remove(exportData.getDestinationStationData());
+            routeConnectionResults.remove(exportData.getDestinationStationData());
         }
         GhostCartEntity cart = exportData.getCart();
         if (cart != null)
@@ -1461,9 +1603,10 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
         {
             return;
         }
+        TradeEndpointShipment endpointShipment = shipment.createEndpointShipment(new StationData(this));
         if (!shipment.isShipmentAccepted())
         {
-            if (!acceptShipment(shipment.getTransactionId(), shipment.getTradeItem()))
+            if (!acceptShipment(endpointShipment))
             {
                 return;
             }
@@ -1490,11 +1633,21 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
             TradeEndpointSourceResult result = source.settleExportPayment(shipment.getTransactionId(), shipment.getCost());
             if (!result.isSuccessful())
             {
+                if (!result.isRetryable())
+                {
+                    shipment.setSettlementBlocked(true);
+                    markTradesDirty();
+                    LOGGER.warn("External seller payment settlement failed for a non-temporary reason for shipment {} transaction {} "
+                            + "from endpoint {} at price {}: {}. Automatic settlement paused with cargo and payment state preserved.",
+                        shipment.getShipmentId(), shipment.getTransactionId(), source.getTradeEndpointIdentity(),
+                        shipment.getCost(), result);
+                }
                 return;
             }
             shipment.setSellerPaymentNotified(true);
-            onShipmentDelivered(shipment.getTransactionId());
+            onShipmentDelivered(endpointShipment);
             shipment.setShipmentCountdown(0);
+            shipment.setSettlementPending(false);
             shipment.setShipDistance(-1);
             shipment.discardCart();
             markTradesDirty();
@@ -1640,9 +1793,9 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
     public List<BuildingOutpost> findConnectedOutposts()
     {
         List<BuildingOutpost> outposts = new ArrayList<>();
-        for (StationData stationData : connectionresults.keySet())
+        for (StationData stationData : routeConnectionResults.keySet())
         {
-            TrackConnectionResult connectionResult = connectionresults.get(stationData);
+            RouteConnectionResult connectionResult = routeConnectionResults.get(stationData);
 
             if (connectionResult.isConnected() && stationData.getStation() instanceof BuildingOutpost outpost &&
                 this.getColony().getID() == outpost.getColony().getID() && outpost.getBuildingLevel() >= 1)
@@ -1934,7 +2087,7 @@ public class BuildingStation extends AbstractBuilding implements ITradeCapable, 
      */
     public void initiateShipment(ItemStorage thingsToDeliver,
         IRequest<?> associatedRequest,
-        BuildingOutpost outpostDestination,
+        @Nonnull BuildingOutpost outpostDestination,
         int car)
     {
         BuildingStationExportModule exports = this.getModule(MCTPBuildingModules.EXPORTS);

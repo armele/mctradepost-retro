@@ -40,6 +40,10 @@ repositories {
         url = "https://maven.blamejared.com/"
 
     }
+    maven {
+        name = "Modrinth"
+        url = "https://api.modrinth.com/maven"
+    }
 }
 
 base {
@@ -158,6 +162,10 @@ dependencies {
     // Runtime for dev only (so it loads in runClient/runServer)
     localRuntime("mezz.jei:jei-1.21.1-neoforge:19.27.0.336")
     localRuntime("curse.maven:journeymap-32274:8620140")
+
+    // Optional block-overlay integration.
+    compileOnly("maven.modrinth:jade:15.9.3+neoforge")
+    localRuntime("maven.modrinth:jade:15.9.3+neoforge")
 
     // For modern mixin support
     implementation("org.spongepowered:mixin:0.8.7")

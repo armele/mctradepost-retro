@@ -3,13 +3,15 @@ package com.deathfrog.mctradepost.api.trade;
 import java.util.List;
 import java.util.UUID;
 
+import javax.annotation.Nonnull;
+
 import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
 import com.minecolonies.api.crafting.ItemStorage;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceKey;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.level.Level;
+import net.minecraft.resources.ResourceLocation;
 
 /**
  * A live destination that participates in the Trade Post station shipment pipeline.
@@ -20,15 +22,36 @@ import net.minecraft.world.level.Level;
 public interface ITradeEndpoint
 {
     /**
+     * Returns durable metadata used to discover this block-backed endpoint while its chunk is unloaded.
+     *
+     * @return immutable persistent endpoint descriptor
+     */
+    default TradeEndpointDescriptor getTradeEndpointDescriptor()
+    {
+        return new TradeEndpointDescriptor(getTradeEndpointIdentity(), getRouteStartPosition(),
+            getTradeEndpointDisplayName().getString(), getTradeEndpointType());
+    }
+
+    /**
+     * Returns a stable endpoint implementation type for persistence and diagnostics.
+     *
+     * @return endpoint type identifier
+     */
+    default ResourceLocation getTradeEndpointType()
+    {
+        return TradeEndpointDescriptor.GENERIC_TYPE;
+    }
+
+    /**
      * Returns the client-visible endpoint name. This method is called on the server thread.
      *
      * @return endpoint display name
      */
     default Component getTradeEndpointDisplayName()
     {
-        StationData identity = getTradeEndpointIdentity();
-        return Component.literal("Trade endpoint " + identity.getColonyId() + " at "
-            + identity.getBuildingPosition().toShortString());
+        GlobalPos identity = getTradeEndpointIdentity();
+        return Component.literal("Trade endpoint at " + identity.dimension().location() + " "
+            + identity.pos().toShortString());
     }
 
     /**
@@ -136,7 +159,7 @@ public interface ITradeEndpoint
      * @param station prospective native Trade Station identity
      * @return {@code true} to admit the connection
      */
-    default boolean mayConnect(StationData station)
+    default boolean mayConnect(@Nonnull StationData station)
     {
         return true;
     }
@@ -148,36 +171,22 @@ public interface ITradeEndpoint
      * @param station native Trade Station identity
      * @param state connection state
      */
-    default void onConnectionUpdated(StationData station, TradeEndpointConnectionState state)
+    default void onConnectionUpdated(@Nonnull StationData station, TradeEndpointConnectionState state)
     {
     }
     /**
      * Returns the stable persisted identity of this endpoint.
      *
-     * @return endpoint identity; adapter endpoints must use a colony ID at or below {@code -2}
+     * @return immutable dimension-qualified endpoint position
      */
-    StationData getTradeEndpointIdentity();
-
-    /**
-     * Returns the dimension containing the endpoint.
-     *
-     * @return endpoint dimension
-     */
-    ResourceKey<Level> getTradeEndpointDimension();
-
-    /**
-     * Returns the endpoint's logical position.
-     *
-     * @return endpoint position
-     */
-    BlockPos getTradeEndpointPosition();
+    @Nonnull GlobalPos getTradeEndpointIdentity();
 
     /**
      * Returns the physical route-search starting position.
      *
-     * @return rail start position
+     * @return multimodal route start position
      */
-    BlockPos getRailStartPosition();
+    BlockPos getRouteStartPosition();
 
     /**
      * Reports whether this endpoint is staffed or otherwise open for trade.
@@ -225,18 +234,17 @@ public interface ITradeEndpoint
     /**
      * Accepts delivered cargo. Repeated calls with the same ID must not insert cargo twice.
      *
-     * @param transactionId stable shipment transaction ID
-     * @param item delivered item and quantity
+     * @param shipment immutable shipment context
      * @return {@code true} when the shipment is accepted or was accepted previously
      */
-    boolean acceptShipment(UUID transactionId, ItemStorage item);
+    boolean acceptShipment(TradeEndpointShipment shipment);
 
     /**
      * Notifies the endpoint that an accepted shipment completed settlement.
      *
-     * @param transactionId stable shipment transaction ID
+     * @param shipment immutable shipment context, equivalent to the context supplied during acceptance
      */
-    void onShipmentDelivered(UUID transactionId);
+    void onShipmentDelivered(TradeEndpointShipment shipment);
 
     /**
      * Marks endpoint-owned state dirty after a pipeline change and refreshes attached native station views. Adapters should also call

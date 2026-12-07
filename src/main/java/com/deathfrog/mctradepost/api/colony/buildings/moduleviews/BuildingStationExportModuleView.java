@@ -50,14 +50,14 @@ public class BuildingStationExportModuleView  extends AbstractBuildingModuleView
             int cost = buf.readInt();
             int quantity = buf.readInt();
             int shipDistance = buf.readInt();
-            int trackDistance = buf.readInt();
+            int routeDistance = buf.readInt();
             int lastShipDay = buf.readInt();
             boolean nsf = buf.readBoolean();
             int shipmentCountdown = buf.readInt();
             boolean reverse = buf.readBoolean();
             ExportData exportData = new ExportData(null, destinationStation, new ItemStorage(itemStack, quantity), cost, reverse);
             exportData.setShipDistance(shipDistance);
-            exportData.setTrackDistance(trackDistance);
+            exportData.setRouteDistance(routeDistance);
             exportData.setLastShipDay(lastShipDay);
             exportData.setInsufficientFunds(nsf);
             exportData.setShipmentCountdown(shipmentCountdown);

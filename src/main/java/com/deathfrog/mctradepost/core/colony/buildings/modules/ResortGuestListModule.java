@@ -11,8 +11,10 @@ import com.minecolonies.api.colony.buildings.modules.IPersistentModule;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.entity.citizen.Skill;
 import com.minecolonies.api.util.Utils;
+import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.ExternalResortGuestView;
 
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.ComponentSerialization;
 
 public class ResortGuestListModule extends AbstractBuildingModule implements IPersistentModule
 {
@@ -22,11 +24,13 @@ public class ResortGuestListModule extends AbstractBuildingModule implements IPe
      *
      * @param buf the buffer to serialize the trade list to.
      */
+    @SuppressWarnings("null")
     @Override
     public void serializeToView(@NotNull final RegistryFriendlyByteBuf buf)
     {
         if (!(building instanceof BuildingResort resort))
         {
+            buf.writeInt(0);
             buf.writeInt(0);
             return;
         }
@@ -63,6 +67,22 @@ public class ResortGuestListModule extends AbstractBuildingModule implements IPe
 
             buf.writeInt(vacationer.getTargetLevel());
             buf.writeBoolean(vacationer.isCurrentlyAtResort());
+        }
+
+        List<ExternalResortGuestView> externalGuests = resort.getExternalGuestViews();
+        buf.writeInt(externalGuests.size());
+
+        for (ExternalResortGuestView guest : externalGuests)
+        {
+            buf.writeUUID(guest.visitId());
+            ComponentSerialization.STREAM_CODEC.encode(buf, guest.displayName());
+            buf.writeInt(guest.state().ordinal());
+            buf.writeBoolean(guest.physical());
+            buf.writeInt(guest.demands().size());
+            for (net.minecraft.world.item.ItemStack demand : guest.demands())
+            {
+                Utils.serializeCodecMess(buf, demand);
+            }
         }
     }
 }

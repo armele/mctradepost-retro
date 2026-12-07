@@ -803,8 +803,10 @@ The block and item tags have the same id but serve different registries and purp
   - defines items accepted by the Expansion research cost (`16` items)
   - should normally mirror the block tag for placeable road blocks, but it does not affect route pathfinding
 
-Both built-in tags contain Trade Post road blocks and optionally include `#via_romana:path_block` with `"required": false`. To add a
-modded road, extend both tags in your datapack if it should work as a route and satisfy the research cost:
+Both built-in tags contain Trade Post road blocks and optionally include `#via_romana:path_block`,
+`reliableroutes:reliableroutes_road`, and `reliableroutes:dynamic_road` with `"required": false`. Reliable Routes stairs are deliberately
+excluded to match the other stair-free road entries. To add another modded road, extend both tags in your datapack if it should work as
+a route and satisfy the research cost:
 
 ```text
 data/mctradepost/tags/block/trade_roads.json

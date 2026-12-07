@@ -2,6 +2,7 @@ package com.deathfrog.mctradepost.core.event.wishingwell;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -16,9 +17,19 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.common.util.INBTSerializable;
 
 public class WellLocations implements INBTSerializable<CompoundTag> {
+    private static final String TAG_ACTIVE_RITUALS = "ActiveRituals";
+    private static final String TAG_ESCROWED_ITEMS = "EscrowedItems";
+    private static final String TAG_KNOWN_WELLS = "KnownWells";
+    private static final String TAG_PENDING_ATTEMPTS = "PendingAttempts";
+    private static final String TAG_PENDING_RITUAL = "PendingRitual";
+    private static final String TAG_PENDING_STARTED = "PendingStarted";
+    private static final String TAG_POSITION = "Pos";
+
     private final Map<BlockPos, RitualState> activeRituals = new HashMap<>();
     private final Set<BlockPos> knownWells = new HashSet<>();
 
@@ -30,6 +41,8 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
         return knownWells;
     }
 
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
     @Override
     public CompoundTag serializeNBT(@Nonnull HolderLookup.Provider provider)
     {
@@ -43,49 +56,56 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
 
             if (pos == null) continue;
 
-            // Recompute counts from current pools (handles null lists too)
-            int baseCount = state.entityCount(state.baseCoins);
-            int goldCount = state.entityCount(state.goldCoins);
-            int diamondCount = state.entityCount(state.diamondCoins);
-
             CompoundTag ritualTag = new CompoundTag();
             Tag posTag = NBTUtils.writeBlockPos(pos);
             
             if (posTag != null)
             {
-                ritualTag.put("Pos", posTag);
+                ritualTag.put(TAG_POSITION, posTag);
             }
 
-            ritualTag.putInt("BaseCoinCount", baseCount);
-            ritualTag.putInt("GoldCoinCount", goldCount);
-            ritualTag.putInt("DiamondCoinCount", diamondCount);
-            ritualTag.putInt("CompanionCount", state.getCompanionCount());
             ritualTag.putLong("LastUsed", state.lastUsed);
+
+            if (state.isPending())
+            {
+                ritualTag.putString(TAG_PENDING_RITUAL, state.getPendingRitualId().toString());
+                ritualTag.putLong(TAG_PENDING_STARTED, state.getPendingStartedGameTime());
+                ritualTag.putInt(TAG_PENDING_ATTEMPTS, state.getPendingAttempts());
+
+                ListTag escrowedItems = new ListTag();
+                for (ItemStack stack : state.getEscrowedItems())
+                {
+                    escrowedItems.add(stack.saveOptional(provider));
+                }
+                ritualTag.put(TAG_ESCROWED_ITEMS, escrowedItems);
+            }
             ritualList.add(ritualTag);
         }
-        tag.put("ActiveRituals", ritualList);
+        tag.put(TAG_ACTIVE_RITUALS, ritualList);
 
         ListTag wellList = new ListTag();
         for (BlockPos pos : knownWells)
         {
             wellList.add(NBTUtils.writeBlockPos(pos));
         }
-        tag.put("KnownWells", wellList);
+        tag.put(TAG_KNOWN_WELLS, wellList);
 
         return tag;
     }
 
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
     @Override
     public void deserializeNBT(@Nonnull HolderLookup.Provider provider, @Nonnull CompoundTag tag)
     {
         activeRituals.clear();
         knownWells.clear();
 
-        ListTag ritualList = tag.getList("ActiveRituals", Tag.TAG_COMPOUND);
+        ListTag ritualList = tag.getList(TAG_ACTIVE_RITUALS, Tag.TAG_COMPOUND);
         for (Tag t : ritualList)
         {
             CompoundTag ritualTag = (CompoundTag) t;
-            BlockPos pos = NBTUtils.readBlockPos(ritualTag.getCompound("Pos"));
+            BlockPos pos = NBTUtils.readBlockPos(ritualTag.getCompound(TAG_POSITION));
 
             RitualState state = new RitualState();
 
@@ -97,10 +117,30 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
 
             state.lastUsed = ritualTag.getLong("LastUsed");
 
+            if (ritualTag.contains(TAG_PENDING_RITUAL, Tag.TAG_STRING))
+            {
+                ResourceLocation ritualId = ResourceLocation.tryParse(ritualTag.getString(TAG_PENDING_RITUAL));
+                if (ritualId != null)
+                {
+                    List<ItemStack> escrowedItems = new java.util.ArrayList<>();
+                    ListTag itemList = ritualTag.getList(TAG_ESCROWED_ITEMS, Tag.TAG_COMPOUND);
+                    for (int itemIndex = 0; itemIndex < itemList.size(); itemIndex++)
+                    {
+                        escrowedItems.add(ItemStack.parseOptional(provider, itemList.getCompound(itemIndex)));
+                    }
+                    state.beginPending(ritualId, ritualTag.getLong(TAG_PENDING_STARTED), escrowedItems);
+                    int savedAttempts = ritualTag.getInt(TAG_PENDING_ATTEMPTS);
+                    while (state.getPendingAttempts() < savedAttempts)
+                    {
+                        state.incrementPendingAttempts();
+                    }
+                }
+            }
+
             activeRituals.put(pos, state);
         }
 
-        ListTag wellList = tag.getList("KnownWells", Tag.TAG_INT_ARRAY);
+        ListTag wellList = tag.getList(TAG_KNOWN_WELLS, Tag.TAG_INT_ARRAY);
         for (Tag t : wellList)
         {
             BlockPos pos = NBTUtils.readBlockPos((IntArrayTag) t);

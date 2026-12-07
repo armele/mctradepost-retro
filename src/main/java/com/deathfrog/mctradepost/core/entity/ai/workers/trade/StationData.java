@@ -6,6 +6,8 @@ import javax.annotation.Nonnull;
 
 import com.deathfrog.mctradepost.api.util.BuildingUtil;
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointKind;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointDescriptor;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointRegistry;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
@@ -14,6 +16,7 @@ import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import com.minecolonies.api.util.BlockPosUtil;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
@@ -25,6 +28,7 @@ public class StationData
 {
 
     private static final String TAG_OUTPOST = "outpost";
+    private static final String TAG_ENDPOINT_KIND = "endpointKind";
     public static final ResourceLocation OVERWORLD = ResourceLocation.fromNamespaceAndPath("minecraft", "overworld");
     @SuppressWarnings("null")
     public static final @Nonnull StationData EMPTY =
@@ -32,7 +36,7 @@ public class StationData
             -1,
             BlockPos.ZERO);
 
-    public enum TrackConnectionStatus
+    public enum RouteConnectionStatus
     {
         CONNECTED, DISCONNECTED, UNKNOWN
     }
@@ -40,6 +44,7 @@ public class StationData
     private @Nonnull BlockPos buildingposition;
     private int colonyId = -1;
     private @Nonnull ResourceKey<Level> dimension;
+    private @Nonnull TradeEndpointKind endpointKind;
     private boolean outpost;
     private boolean outpostKnown;
 
@@ -49,11 +54,12 @@ public class StationData
      * @param building building to describe
      */
     @SuppressWarnings("null")
-    public StationData(ITradeCapable building)
+    public StationData(@Nonnull ITradeCapable building)
     {
         this.buildingposition = building.getPosition();
         colonyId = building.getColony().getID();
         dimension = building.getColony().getDimension();
+        endpointKind = TradeEndpointKind.NATIVE_COLONY;
         outpost = building instanceof BuildingOutpost;
         outpostKnown = true;
     }
@@ -70,8 +76,31 @@ public class StationData
         this.dimension = dimension;
         this.colonyId = colonyId;
         this.buildingposition = buildingpos;
+        this.endpointKind = TradeEndpointKind.NATIVE_COLONY;
         this.outpost = false;
         this.outpostKnown = false;
+    }
+
+    @SuppressWarnings("null")
+    private StationData(@Nonnull GlobalPos identity, @Nonnull TradeEndpointKind endpointKind)
+    {
+        this.dimension = identity.dimension();
+        this.buildingposition = identity.pos();
+        this.endpointKind = endpointKind;
+        this.colonyId = -1;
+        this.outpost = false;
+        this.outpostKnown = endpointKind == TradeEndpointKind.REGISTERED;
+    }
+
+    /**
+     * Creates persisted station data for an externally registered endpoint.
+     *
+     * @param identity dimension-qualified endpoint position
+     * @return registered endpoint station data
+     */
+    public static @Nonnull StationData forRegisteredEndpoint(@Nonnull GlobalPos identity)
+    {
+        return new StationData(identity, TradeEndpointKind.REGISTERED);
     }
 
     /**
@@ -81,7 +110,7 @@ public class StationData
      */
     public ITradeCapable getStation()
     {
-        if (colonyId < -1)
+        if (endpointKind == TradeEndpointKind.REGISTERED)
         {
             return null;
         }
@@ -111,9 +140,9 @@ public class StationData
      */
     public ITradeEndpoint getEndpoint()
     {
-        if (colonyId < -1)
+        if (endpointKind == TradeEndpointKind.REGISTERED)
         {
-            return TradeEndpointRegistry.resolve(this);
+            return TradeEndpointRegistry.resolve(getGlobalPosition());
         }
         return getStation();
     }
@@ -121,11 +150,21 @@ public class StationData
     /**
      * Reports whether this identity belongs to an adapter rather than a native MineColonies building.
      *
-     * @return {@code true} for adapter-reserved identities
+     * @return {@code true} for explicitly registered endpoint identities
      */
     public boolean isAdapterEndpoint()
     {
-        return colonyId < -1;
+        return endpointKind == TradeEndpointKind.REGISTERED;
+    }
+
+    /**
+     * Returns the explicit persisted endpoint classification.
+     *
+     * @return endpoint classification
+     */
+    public @Nonnull TradeEndpointKind getEndpointKind()
+    {
+        return endpointKind;
     }
 
     /**
@@ -164,6 +203,17 @@ public class StationData
     }
 
     /**
+     * Returns the canonical dimension-qualified endpoint identity.
+     *
+     * @return endpoint identity
+     */
+    @SuppressWarnings("null")
+    public @Nonnull GlobalPos getGlobalPosition()
+    {
+        return GlobalPos.of(dimension, buildingposition);
+    }
+
+    /**
      * Retrieves the ID of the colony associated with this station.
      *
      * @return the colony ID.
@@ -184,27 +234,32 @@ public class StationData
     }
 
     /**
-     * Retrieves the BlockPos of the starting point of the track associated with this station.
+     * Retrieves the physical multimodal route endpoint associated with this station.
      * 
-     * @return the BlockPos of the track associated with this station.
+     * @return route-search starting position
      */
-    public BlockPos getRailStartPosition()
+    public BlockPos getRouteStartPosition()
     {
-        BlockPos railposition = BlockPos.ZERO;
-
         ITradeEndpoint building = getEndpoint();
         if (building != null)
         {
-            railposition = building.getRailStartPosition();
+            return building.getRouteStartPosition();
         }
-
-        return railposition;
+        if (isAdapterEndpoint())
+        {
+            TradeEndpointDescriptor descriptor = TradeEndpointRegistry.getDescriptor(getGlobalPosition());
+            if (descriptor != null)
+            {
+                return descriptor.routeAnchor();
+            }
+        }
+        return BlockPos.ZERO;
     }
 
     /**
-     * Serializes the station data to NBT. The tag contains the following information: - The track connection status, which is one of
+     * Serializes the station data to NBT. The tag contains the following information: - The route connection status, which is one of
      * CONNECTED, DISCONNECTED, or UNKNOWN. - The position of the station, as a set of integers containing the x, y, and z coordinates
-     * of the station's block position. - The game time at which the track connection status was last updated, in milliseconds.
+     * of the station's block position. - The game time at which the route connection status was last updated, in milliseconds.
      *
      * @return the serialized NBT tag.
      */
@@ -214,6 +269,7 @@ public class StationData
 
         tag.putString(BuildingUtil.TAG_DIMENSION, dimension.location().toString() + "");
         tag.putInt("colonyId", colonyId);
+        tag.putString(TAG_ENDPOINT_KIND, endpointKind.getSerializedName() + "");
         tag.putBoolean(TAG_OUTPOST, outpost);
 
         BlockPosUtil.write(tag, "buildingposition", buildingposition);
@@ -222,9 +278,9 @@ public class StationData
     }
 
     /**
-     * Deserializes the station data from NBT. The tag is expected to contain the following information: - The track connection status,
+     * Deserializes the station data from NBT. The tag is expected to contain the following information: - The route connection status,
      * which is one of CONNECTED, DISCONNECTED, or UNKNOWN, as a string. - The position of the station, as a set of integers containing
-     * the x, y, and z coordinates of the station's block position. - The game time at which the track connection status was last
+     * the x, y, and z coordinates of the station's block position. - The game time at which the route connection status was last
      * updated, in milliseconds.
      *
      * @param tag   The tag containing the serialized station data.
@@ -255,7 +311,25 @@ public class StationData
 
         ResourceKey<Level> levelKey = ResourceKey.create(NullnessBridge.assumeNonnull(Registries.DIMENSION), NullnessBridge.requireNonnull(level, "Null dimension: " + dimension));
 
-        data = new StationData(levelKey, colonyId, buildingposition);
+        TradeEndpointKind endpointKind = TradeEndpointKind.NATIVE_COLONY;
+        if (tag.contains(TAG_ENDPOINT_KIND))
+        {
+            endpointKind = TradeEndpointKind.fromSerializedName(tag.getString(TAG_ENDPOINT_KIND));
+            if (endpointKind == null)
+            {
+                BuildingStation.LOGGER.warn("Failed to deserialize station data from tag: {} - unknown endpoint kind.", tag);
+                return null;
+            }
+        }
+        else if (colonyId < -1)
+        {
+            BuildingStation.LOGGER.warn("Discarding unsupported legacy registered endpoint data: {}.", tag);
+            return null;
+        }
+
+        data = endpointKind == TradeEndpointKind.REGISTERED
+            ? StationData.forRegisteredEndpoint(GlobalPos.of(levelKey, buildingposition))
+            : new StationData(levelKey, colonyId, buildingposition);
         if (tag.contains(TAG_OUTPOST))
         {
             data.outpost = tag.getBoolean(TAG_OUTPOST);
@@ -277,6 +351,8 @@ public class StationData
     {
         return "StationData {" + "colonyId = " +
             colonyId +
+            ", endpointKind = " +
+            endpointKind +
             ", dimension = " +
             dimension +
             ", buildingposition = " +
@@ -286,7 +362,7 @@ public class StationData
 
     /**
      * Compares this StationData object to another object for equality. Two StationData objects are considered equal if they have the
-     * same colonyId, buildingposition, and dimension.
+     * same dimension and building position. Endpoint kind and native metadata do not create a second endpoint at one position.
      *
      * @param obj the object to compare for equality.
      * @return true if the specified object is equal to this StationData; false otherwise.
@@ -294,11 +370,16 @@ public class StationData
     @Override
     public boolean equals(Object obj)
     {
-        if (this == obj) return true;
-        if (obj == null || getClass() != obj.getClass()) return false;
+        if (this == obj)
+        {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass())
+        {
+            return false;
+        }
         StationData that = (StationData) obj;
-        return colonyId == that.colonyId && Objects.equals(buildingposition, that.buildingposition) &&
-            Objects.equals(dimension, that.dimension);
+        return Objects.equals(buildingposition, that.buildingposition) && Objects.equals(dimension, that.dimension);
     }
 
     /**
@@ -311,14 +392,13 @@ public class StationData
      * <li>Whenever <code>it1.hashCode()==it2.hashCode()</code> is <code>true</code>, then <code>it1.equals(it2)</code> must also be
      * <code>true</code>.</li>
      * </ul>
-     * <p>The hashcode of this object is the hashcode of the buildingposition, the hashcode of the colonyId, and the hashcode of the
-     * dimension combined into one single hashcode.
+     * <p>The hashcode combines the building position and dimension that form the endpoint identity.
      * 
      * @return a hash code value for the object.
      */
     @Override
     public int hashCode()
     {
-        return Objects.hash(buildingposition, colonyId, dimension);
+        return Objects.hash(buildingposition, dimension);
     }
 }

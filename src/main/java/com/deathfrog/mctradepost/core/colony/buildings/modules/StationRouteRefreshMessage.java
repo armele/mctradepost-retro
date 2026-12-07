@@ -101,13 +101,7 @@ public class StationRouteRefreshMessage extends AbstractBuildingServerMessage<IB
             return;
         }
 
-        station.getConnectionResults().remove(remote);
-        station.markDirty();
-        BuildingStationConnectionModule module = station.getModule(MCTPBuildingModules.STATION_CONNECTION);
-        if (module != null)
-        {
-            module.markDirty();
-        }
+        station.queueRouteRefresh(remote);
         MessageUtils.format(Component.translatable("mctradepost.route_refresh.queued")).sendTo(player);
     }
 }

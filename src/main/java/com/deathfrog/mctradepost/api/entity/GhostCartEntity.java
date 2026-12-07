@@ -292,7 +292,7 @@ public class GhostCartEntity extends AbstractMinecart implements IEntityWithComp
         ticksWithNoPath = 0;
 
         // We only finish when we've arrived *and* no further desire remains.
-        if (startIdx >= path.size() - 1 && startIdx >= desiredIdx && startT >= 1.0 - 1e-6)
+        if (hasReachedPathEnd())
         {
             endingEffects();
             discard();
@@ -398,6 +398,13 @@ public class GhostCartEntity extends AbstractMinecart implements IEntityWithComp
 
         keepChunkLoaded();
 
+        if (hasReachedPathEnd())
+        {
+            endingEffects();
+            discard();
+            return;
+        }
+
         // If there's already a newer desiredIdx, immediately kick next stride (no gap).
         if (startIdx < desiredIdx)
         {
@@ -405,6 +412,20 @@ public class GhostCartEntity extends AbstractMinecart implements IEntityWithComp
             this.strideStartTick = level().getGameTime();
             this.strideLength = lengthBetweenFractional(startIdx, startT, targetIdx);
         }
+    }
+
+    /**
+     * Tests whether the cart has reached the final path node with no pending movement request.
+     *
+     * @return {@code true} when the cart can finish its route
+     */
+    private boolean hasReachedPathEnd()
+    {
+        return path != null
+            && !path.isEmpty()
+            && startIdx >= path.size() - 1
+            && startIdx >= targetIdx
+            && startIdx >= desiredIdx;
     }
 
     /**

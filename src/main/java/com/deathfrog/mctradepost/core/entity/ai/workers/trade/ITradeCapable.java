@@ -8,17 +8,17 @@ import java.util.List;
 
 import com.deathfrog.mctradepost.api.trade.ITradeEndpoint;
 import com.deathfrog.mctradepost.api.trade.TradeEndpointImportOffer;
+import com.deathfrog.mctradepost.api.trade.TradeEndpointShipment;
 import com.deathfrog.mctradepost.api.util.MCTPInventoryUtils;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.ExportData;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingStationImportModule;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingOutpost;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.MCTPBuildingModules;
 import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.colony.buildings.IBuilding;
 
-import net.minecraft.core.BlockPos;
+import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
 
 public interface ITradeCapable extends IBuilding, ITradeEndpoint
@@ -62,24 +62,11 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
     }
 
     /** {@inheritDoc} */
+    @SuppressWarnings("null")
     @Override
-    default StationData getTradeEndpointIdentity()
+    default GlobalPos getTradeEndpointIdentity()
     {
-        return new StationData(this);
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    default net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> getTradeEndpointDimension()
-    {
-        return getColony().getDimension();
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    default BlockPos getTradeEndpointPosition()
-    {
-        return getPosition();
+        return GlobalPos.of(getColony().getDimension(), getPosition());
     }
 
     /** {@inheritDoc} */
@@ -95,7 +82,7 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
      * @param endpoint destination identity
      * @return cached result, or {@code null} when it has not been checked
      */
-    @Nullable TrackConnectionResult getTrackConnectionResult(StationData endpoint);
+    @Nullable RouteConnectionResult getRouteConnectionResult(StationData endpoint);
 
     /** {@inheritDoc} */
     @Override
@@ -153,25 +140,25 @@ public interface ITradeCapable extends IBuilding, ITradeEndpoint
 
     /** {@inheritDoc} */
     @Override
-    default boolean acceptShipment(UUID transactionId, ItemStorage item)
+    default boolean acceptShipment(TradeEndpointShipment shipment)
     {
         NativeTradeTransactionLedger ledger = getTradeTransactionLedger();
         if (ledger != null)
         {
-            return ledger.acceptShipment(this, transactionId, item);
+            return ledger.acceptShipment(this, shipment.transactionId(), shipment.cargo());
         }
-        MCTPInventoryUtils.insertOrDropByQuantity(this, item);
+        MCTPInventoryUtils.insertOrDropByQuantity(this, shipment.cargo());
         return true;
     }
 
     /** {@inheritDoc} */
     @Override
-    default void onShipmentDelivered(UUID transactionId)
+    default void onShipmentDelivered(TradeEndpointShipment shipment)
     {
         NativeTradeTransactionLedger ledger = getTradeTransactionLedger();
         if (ledger != null)
         {
-            ledger.complete(this, transactionId);
+            ledger.complete(this, shipment.transactionId());
         }
     }
 }

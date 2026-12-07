@@ -22,6 +22,9 @@ import com.deathfrog.mctradepost.core.commands.CommandStationRoutes;
 import com.deathfrog.mctradepost.core.commands.CommandStationStatus;
 import com.deathfrog.mctradepost.core.commands.CommandStationsClear;
 import com.deathfrog.mctradepost.core.commands.CommandTradePath;
+import com.deathfrog.mctradepost.core.commands.CommandTradeRegistryList;
+import com.deathfrog.mctradepost.core.commands.CommandTradeRegistryLoad;
+import com.deathfrog.mctradepost.core.commands.CommandTradeRegistryUnload;
 
 @EventBusSubscriber(modid = MCTradePostMod.MODID)
 public class MCTPCommands 
@@ -45,6 +48,9 @@ public class MCTPCommands
     public static final String CMD_DYNTRACE_SETTRACE = "trace";
     public static final String CMD_OUTPOST_INIT = "init";
     public static final String CMD_TRADE_PATH = "tradepath";
+    public static final String CMD_TRADE_REGISTRY_LIST = "list";
+    public static final String CMD_TRADE_REGISTRY_LOAD = "load";
+    public static final String CMD_TRADE_REGISTRY_UNLOAD = "unload";
 
     @SubscribeEvent
     public static void registerCommands(RegisterCommandsEvent event) 
@@ -79,6 +85,11 @@ public class MCTPCommands
         final CommandTree mctpOutpostCommands = new CommandTree("outpost")
             .addNode(new CommandOutpostInit(CMD_OUTPOST_INIT).build());
 
+        final CommandTree mctpTradeRegistryCommands = new CommandTree("traderegistry")
+            .addNode(new CommandTradeRegistryList(CMD_TRADE_REGISTRY_LIST).build())
+            .addNode(new CommandTradeRegistryLoad(CMD_TRADE_REGISTRY_LOAD).build())
+            .addNode(new CommandTradeRegistryUnload(CMD_TRADE_REGISTRY_UNLOAD).build());
+
         /*
          * Root TradePost command tree, all subtrees are added here.
          */
@@ -86,6 +97,7 @@ public class MCTPCommands
             .addNode(mctpMarketplaceCommands)
             .addNode(mctpResortCommands)
             .addNode(mctpOutpostCommands)
+            .addNode(mctpTradeRegistryCommands)
             .addNode(mctpRecyclingCommands)
             .addNode(mctpStationCommands)
             .addNode(mctpAnimalTrainerCommands)

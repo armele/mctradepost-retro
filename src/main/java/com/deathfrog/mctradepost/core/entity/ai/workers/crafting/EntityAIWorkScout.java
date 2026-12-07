@@ -382,7 +382,10 @@ public class EntityAIWorkScout extends AbstractEntityAIInteract<JobScout, Buildi
                         {
                             // Pass the *extracted* items forward so counts are exact
                             ItemStorage shipped = new ItemStorage(extracted.copy());
+
+                            @SuppressWarnings("null")
                             boolean accepted = connectedStation.initiateReturn(new StationData(building), shipped, returnCount);
+                            
                             if (!accepted)
                             {
                                 MCTPInventoryUtils.insertOrDropByQuantity(connectedStation, shipped);

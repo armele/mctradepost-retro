@@ -18,7 +18,7 @@ import net.minecraft.world.level.Level;
 /**
  * A block position qualified by its dimension.
  * <p>
- * Track routes can cross dimensions, so a raw {@link BlockPos} is not enough to identify a rail endpoint unambiguously.
+ * Trade routes can cross dimensions, so a raw {@link BlockPos} is not enough to identify a rail endpoint unambiguously.
  *
  * @param dimension the dimension containing the position
  * @param pos the block position within the dimension

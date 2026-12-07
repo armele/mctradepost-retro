@@ -12,8 +12,8 @@ import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.core.blocks.BlockMooringBay;
 import com.deathfrog.mctradepost.core.blocks.blockentity.MooringBayBlockEntity;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.FailureKind;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.TrackPathConnection.TrackConnectionResult.RouteFailureDiagnostic;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.FailureKind;
+import com.deathfrog.mctradepost.core.entity.ai.workers.trade.RouteConnectionResult.RouteFailureDiagnostic;
 import com.minecolonies.api.colony.IColony;
 import com.minecolonies.api.colony.IColonyManager;
 import net.minecraft.core.BlockPos;
@@ -43,12 +43,15 @@ public final class AirRouteConnection
      * @param allowWater  whether local Maritime Trade legs may use water
      * @return connected air route, or {@code null} when air trade is unavailable
      */
-    public static TrackPathConnection.TrackConnectionResult findRoute(ITradeCapable source,
+    public static RouteConnectionResult findRoute(ITradeCapable source,
         StationData destination,
         boolean loadChunks,
         boolean allowWater)
     {
-        return findRoute(source, destination, loadChunks, allowWater, true);
+        try (RouteChunkLoadContext chunkContext = new RouteChunkLoadContext(loadChunks))
+        {
+            return findRoute(source, destination, allowWater, true, chunkContext);
+        }
     }
 
     /**
@@ -62,34 +65,74 @@ public final class AirRouteConnection
      * @param enforceResearch true to require production research, false to diagnose physical connectivity
      * @return connected air route, or {@code null} when air trade is unavailable
      */
-    @SuppressWarnings("null")
-    public static TrackPathConnection.TrackConnectionResult findRoute(ITradeCapable source,
+    public static RouteConnectionResult findRoute(ITradeCapable source,
         StationData destination,
         boolean loadChunks,
         boolean allowWater,
         boolean enforceResearch)
     {
+        try (RouteChunkLoadContext chunkContext = new RouteChunkLoadContext(loadChunks))
+        {
+            return findRoute(source, destination, allowWater, enforceResearch, chunkContext);
+        }
+    }
+
+    /**
+     * Finds an air route while sharing terrestrial-leg chunk tickets with its parent route search.
+     *
+     * @param source originating endpoint
+     * @param destination destination metadata
+     * @param allowWater whether charted water legs may be used
+     * @param enforceResearch whether production research is required
+     * @param chunkContext route-scoped chunk-loading context
+     * @return connected air route, or {@code null}
+     */
+    @SuppressWarnings("null")
+    public static RouteConnectionResult findRoute(ITradeCapable source,
+        StationData destination,
+        boolean allowWater,
+        boolean enforceResearch,
+        RouteChunkLoadContext chunkContext)
+    {
         ITradeCapable destinationBuilding = destination == null ? null : destination.getStation();
-        if (source == null || destinationBuilding == null || source.getColony() == null || destinationBuilding.getColony() == null)
+        if (source == null || destination == null || source.getColony() == null)
         {
             return null;
         }
-        if (!source.getColony().getDimension().equals(destinationBuilding.getColony().getDimension())) return null;
-        if (enforceResearch && !hasRequiredResearch(source.getColony(), destinationBuilding.getColony())) return null;
+        boolean externalDestination = destination.isAdapterEndpoint();
+        if (!externalDestination && (destinationBuilding == null || destinationBuilding.getColony() == null))
+        {
+            return null;
+        }
+        if (!source.getColony().getDimension().equals(destination.getDimension()))
+        {
+            return null;
+        }
+        if (enforceResearch && (externalDestination
+            ? !hasRequiredResearch(source.getColony())
+            : !hasRequiredResearch(source.getColony(), destinationBuilding.getColony())))
+        {
+            return null;
+        }
 
         ServerLevel level = (ServerLevel) source.getColony().getWorld();
-        List<BlockPos> sourceBays = eligibleBays(level, source.getColony(), source.getRailStartPosition());
-        List<BlockPos> destinationBays = eligibleBays(level, destinationBuilding.getColony(), destination.getRailStartPosition());
-        if (sourceBays.isEmpty() || destinationBays.isEmpty()) return null;
+        List<BlockPos> sourceBays = eligibleBays(level, source.getColony(), source.getRouteStartPosition());
+        if (sourceBays.isEmpty())
+        {
+            return null;
+        }
 
-        Map<BlockPos, TrackRoute> sourceLegs = new LinkedHashMap<>();
+        Map<BlockPos, TradeRoute> sourceLegs = new LinkedHashMap<>();
         RouteFailureDiagnostic sourceFailure = null;
         double sourceFailureDistance = Double.POSITIVE_INFINITY;
         for (BlockPos sourceBay : sourceBays)
         {
-            if (!validateCandidateBay(level, sourceBay, loadChunks)) continue;
-            TrackPathConnection.TrackConnectionResult sourceLeg =
-                MultimodalRouteConnection.findRoute(level, source.getRailStartPosition(), sourceBay, loadChunks, allowWater);
+            if (!validateCandidateBay(level, sourceBay, chunkContext.mayLoadChunks()))
+            {
+                continue;
+            }
+            RouteConnectionResult sourceLeg =
+                MultimodalRouteConnection.findRoute(level, source.getRouteStartPosition(), sourceBay, allowWater, chunkContext);
             if (sourceLeg.isConnected() && sourceLeg.getRoute() != null)
             {
                 sourceLegs.put(sourceBay, sourceLeg.getRoute());
@@ -105,38 +148,52 @@ public final class AirRouteConnection
             }
         }
 
-        Map<BlockPos, TrackRoute> destinationLegs = new LinkedHashMap<>();
+        List<BlockPos> destinationBays = externalDestination
+            ? authorizedDestinationBays(level, sourceLegs.keySet(), destination.getRouteStartPosition())
+            : eligibleBays(level, destinationBuilding.getColony(), destination.getRouteStartPosition());
+        if (destinationBays.isEmpty())
+        {
+            return null;
+        }
+
+        Map<BlockPos, TradeRoute> destinationLegs = new LinkedHashMap<>();
         for (BlockPos destinationBay : destinationBays)
         {
-            if (!validateCandidateBay(level, destinationBay, loadChunks)) continue;
-            TrackPathConnection.TrackConnectionResult destinationLeg =
-                MultimodalRouteConnection.findRoute(level, destinationBay, destination.getRailStartPosition(), loadChunks, allowWater);
+            if (!validateCandidateBay(level, destinationBay, chunkContext.mayLoadChunks()))
+            {
+                continue;
+            }
+            RouteConnectionResult destinationLeg =
+                MultimodalRouteConnection.findRoute(level, destinationBay, destination.getRouteStartPosition(), allowWater, chunkContext);
             if (destinationLeg.isConnected() && destinationLeg.getRoute() != null)
             {
                 destinationLegs.put(destinationBay, destinationLeg.getRoute());
             }
         }
 
-        TrackRoute bestRoute = null;
-        int bestDistance = Integer.MAX_VALUE;
-        for (Map.Entry<BlockPos, TrackRoute> sourceEntry : sourceLegs.entrySet())
+        TradeRoute bestRoute = null;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (Map.Entry<BlockPos, TradeRoute> sourceEntry : sourceLegs.entrySet())
         {
-            for (Map.Entry<BlockPos, TrackRoute> destinationEntry : destinationLegs.entrySet())
+            for (Map.Entry<BlockPos, TradeRoute> destinationEntry : destinationLegs.entrySet())
             {
-                if (sourceEntry.getKey().equals(destinationEntry.getKey())) continue;
+                if (sourceEntry.getKey().equals(destinationEntry.getKey()))
+                {
+                    continue;
+                }
                 if (!(level.getBlockEntity(sourceEntry.getKey()) instanceof MooringBayBlockEntity sourceBayEntity) ||
                     !sourceBayEntity.authorizes(destinationEntry.getKey())) continue;
-                TrackRoute route = compose(level,
+                TradeRoute route = compose(level,
                     source.getColony(),
-                    destinationBuilding.getColony(),
+                    externalDestination ? source.getColony() : destinationBuilding.getColony(),
                     sourceEntry.getKey(),
                     destinationEntry.getKey(),
                     sourceEntry.getValue(),
                     destinationEntry.getValue());
-                int distance = route.totalDistance();
-                if (distance < bestDistance)
+                double cost = estimatedTravelCost(route);
+                if (cost < bestCost)
                 {
-                    bestDistance = distance;
+                    bestCost = cost;
                     bestRoute = route;
                 }
             }
@@ -144,20 +201,76 @@ public final class AirRouteConnection
 
         if (bestRoute != null)
         {
-            return new TrackPathConnection.TrackConnectionResult(true,
-                destination.getRailStartPosition(),
-                bestRoute.firstPath(),
-                level.getGameTime(),
-                bestRoute);
+            return new RouteConnectionResult(true,
+                destination.getRouteStartPosition(),
+                bestRoute,
+                level.getGameTime());
         }
         if (!sourceLegs.isEmpty())
         {
             BlockPos reachedBay = sourceLegs.keySet().iterator().next();
             sourceFailure = new RouteFailureDiagnostic(
-                new DimPos(level.dimension(), reachedBay), TrackRoute.SegmentType.AIR, FailureKind.PATH_ENDED);
+                new DimPos(level.dimension(), reachedBay), TradeRoute.SegmentType.AIR, FailureKind.PATH_ENDED);
         }
-        return sourceFailure == null ? null : new TrackPathConnection.TrackConnectionResult(false,
-            sourceFailure.position().pos(), List.of(), level.getGameTime(), null, sourceFailure);
+        return sourceFailure == null ? null : new RouteConnectionResult(false,
+            sourceFailure.position().pos(), null, level.getGameTime(), sourceFailure);
+    }
+
+    /**
+     * Selects registered destination Bays explicitly linked from reachable source Bays, nearest to the endpoint first.
+     *
+     * @param level shared endpoint dimension
+     * @param sourceBays reachable source-side Bays
+     * @param endpoint external route anchor used for ranking
+     * @return linked destination positions
+     */
+    private static List<BlockPos> authorizedDestinationBays(ServerLevel level, Set<BlockPos> sourceBays, BlockPos endpoint)
+    {
+        Set<BlockPos> registeredBays = MooringBayRegistry.get(level).bays();
+        List<BlockPos> destinations = new ArrayList<>();
+
+        for (BlockPos sourceBay : sourceBays)
+        {
+            if (sourceBay == null) continue;
+
+            if (!(level.getBlockEntity(sourceBay) instanceof MooringBayBlockEntity bay))
+            {
+                continue;
+            }
+
+            for (BlockPos destination : bay.authorizedDestinations())
+            {
+                if (registeredBays.contains(destination) && !destinations.contains(destination))
+                {
+                    destinations.add(destination);
+                }
+            }
+        }
+
+        destinations.sort(Comparator.comparingDouble(endpoint::distSqr));
+        return destinations;
+    }
+
+    /** Calculates speed-adjusted route-selection cost while preserving physical distance. */
+    private static double estimatedTravelCost(TradeRoute route)
+    {
+        double cost = 0.0D;
+        boolean hasTraversal = false;
+        for (TradeRoute.Segment segment : route.segments())
+        {
+            if (segment.distance() <= 0)
+            {
+                continue;
+            }
+            if (hasTraversal)
+            {
+                cost += 1.0D;
+            }
+            cost += segment.distance() /
+                Math.max(1.0D, com.deathfrog.mctradepost.MCTPConfig.getTradeSpeedMultiplier(segment.type()));
+            hasTraversal = true;
+        }
+        return cost;
     }
 
     /**
@@ -166,12 +279,15 @@ public final class AirRouteConnection
      * @param route route to inspect
      * @return true when the route uses air trade
      */
-    public static boolean isAirRoute(TrackRoute route)
+    public static boolean isAirRoute(TradeRoute route)
     {
         if (route == null) return false;
-        for (TrackRoute.Segment segment : route.segments())
+        for (TradeRoute.Segment segment : route.segments())
         {
-            if (segment.type() == TrackRoute.SegmentType.AIR || segment.type() == TrackRoute.SegmentType.AIR_TRANSIT) return true;
+            if (segment.type() == TradeRoute.SegmentType.AIR || segment.type() == TradeRoute.SegmentType.AIR_TRANSIT)
+            {
+                return true;
+            }
         }
         return false;
     }
@@ -185,7 +301,7 @@ public final class AirRouteConnection
      * @param route       cached route to validate
      * @return true when a non-air route needs no air validation or every air-launch prerequisite remains satisfied
      */
-    public static boolean canLaunch(ITradeCapable source, ITradeCapable destination, TrackRoute route)
+    public static boolean canLaunch(ITradeCapable source, ITradeCapable destination, TradeRoute route)
     {
         return validateAirPrerequisites(source, destination, route, true);
     }
@@ -193,17 +309,124 @@ public final class AirRouteConnection
     /**
      * Validates the cheap, externally mutable prerequisites of a cached air route without loading endpoint chunks. Unloaded Bay
      * blocks remain provisionally valid here and are checked authoritatively by {@link #canLaunch(ITradeCapable, ITradeCapable,
-     * TrackRoute)} immediately before dispatch.
+     * TradeRoute)} immediately before dispatch.
      */
-    public static boolean validateCachedRoute(ITradeCapable source, ITradeCapable destination, TrackRoute route)
+    public static boolean validateCachedRoute(ITradeCapable source, ITradeCapable destination, TradeRoute route)
     {
         return validateAirPrerequisites(source, destination, route, false);
+    }
+
+    /**
+     * Validates a native-sponsored AIR route to an external endpoint immediately before dispatch.
+     *
+     * @param sponsor native station sponsoring the route
+     * @param route cached route stored in native-to-external order
+     * @param reverse true when the external endpoint is dispatching toward the native station
+     * @return true when the route remains launchable in the requested direction
+     */
+    public static boolean canLaunchExternal(ITradeCapable sponsor, TradeRoute route, boolean reverse)
+    {
+        return validateExternalAirPrerequisites(sponsor, route, reverse, true);
+    }
+
+    /**
+     * Validates mutable prerequisites of a cached native-sponsored external AIR route without loading Bay chunks.
+     *
+     * @param sponsor native station sponsoring the route
+     * @param route cached route stored in native-to-external order
+     * @return true when the cached route remains provisionally valid
+     */
+    public static boolean validateCachedExternalRoute(ITradeCapable sponsor, TradeRoute route)
+    {
+        return validateExternalAirPrerequisites(sponsor, route, false, false);
+    }
+
+    @SuppressWarnings("null")
+    private static boolean validateExternalAirPrerequisites(ITradeCapable sponsor,
+        TradeRoute route,
+        boolean reverse,
+        boolean requireLoaded)
+    {
+        if (!isAirRoute(route))
+        {
+            return true;
+        }
+        if (sponsor == null || sponsor.getColony() == null || !hasRequiredResearch(sponsor.getColony()))
+        {
+            return false;
+        }
+
+        ServerLevel level = (ServerLevel) sponsor.getColony().getWorld();
+        List<BlockPos> routeBays = validatedRouteBays(level, route, requireLoaded);
+        if (routeBays.size() < 2)
+        {
+            return false;
+        }
+
+        BlockPos nativeBay = routeBays.getFirst();
+        IColony owner = IColonyManager.getInstance().getColonyByPosFromWorld(level, nativeBay);
+        if (owner == null || owner.getID() != sponsor.getColony().getID())
+        {
+            return false;
+        }
+
+        BlockPos departurePos = reverse ? routeBays.getLast() : nativeBay;
+        BlockPos arrivalPos = reverse ? nativeBay : routeBays.getLast();
+        if (!level.isLoaded(departurePos))
+        {
+            return !requireLoaded;
+        }
+        return level.getBlockEntity(departurePos) instanceof MooringBayBlockEntity departure
+            && departure.authorizes(arrivalPos);
+    }
+
+    @SuppressWarnings("null")
+    private static List<BlockPos> validatedRouteBays(ServerLevel level, TradeRoute route, boolean requireLoaded)
+    {
+        Set<BlockPos> registeredBays = MooringBayRegistry.get(level).bays();
+        List<BlockPos> routeBays = new ArrayList<>();
+        for (TradeRoute.Segment segment : route.segments())
+        {
+            if (segment.type() != TradeRoute.SegmentType.MOORING)
+            {
+                continue;
+            }
+
+            if (segment.path().isEmpty())
+            {
+                return List.of();
+            }
+
+            BlockPos bay = segment.path().getFirst();
+
+            if (bay == null) continue;
+
+            if (!registeredBays.contains(bay))
+            {
+                return List.of();
+            }
+
+            if (!level.isLoaded(bay))
+            {
+                if (requireLoaded)
+                {
+                    return List.of();
+                }
+            }
+            else if (!level.getBlockState(bay).is(MCTradePostMod.MOORING_BAY.get()) || !BlockMooringBay.isOpenToSky(level, bay))
+            {
+                return List.of();
+            }
+            
+            routeBays.add(bay);
+        }
+        return routeBays;
     }
 
     @SuppressWarnings("null")
     private static boolean validateAirPrerequisites(ITradeCapable source,
         ITradeCapable destination,
-        TrackRoute route,
+        TradeRoute route,
         boolean requireLoaded)
     {
         if (!isAirRoute(route)) return true;
@@ -214,9 +437,12 @@ public final class AirRouteConnection
         ServerLevel level = (ServerLevel) source.getColony().getWorld();
         Set<BlockPos> registeredBays = MooringBayRegistry.get(level).bays();
         List<BlockPos> routeBays = new ArrayList<>();
-        for (TrackRoute.Segment segment : route.segments())
+        for (TradeRoute.Segment segment : route.segments())
         {
-            if (segment.type() != TrackRoute.SegmentType.MOORING) continue;
+            if (segment.type() != TradeRoute.SegmentType.MOORING)
+            {
+                continue;
+            }
             if (segment.path().isEmpty()) return false;
             BlockPos bay = segment.path().getFirst();
             if (bay == null || !registeredBays.contains(bay)) return false;
@@ -243,14 +469,14 @@ public final class AirRouteConnection
     }
 
     /** Returns the Lifting Gas required by the air portions of a route. */
-    public static int liftingGasCost(TrackRoute route)
+    public static int liftingGasCost(TradeRoute route)
     {
         if (!isAirRoute(route)) return 0;
         long airDistance = 0;
         
-        for (TrackRoute.Segment segment : route.segments())
+        for (TradeRoute.Segment segment : route.segments())
         {
-            if (segment.type() == TrackRoute.SegmentType.AIR || segment.type() == TrackRoute.SegmentType.AIR_TRANSIT)
+            if (segment.type() == TradeRoute.SegmentType.AIR || segment.type() == TradeRoute.SegmentType.AIR_TRANSIT)
             {
                 airDistance += segment.distance();
             }
@@ -263,11 +489,11 @@ public final class AirRouteConnection
 
     /** Finds the source-side Bay on a forward route. */
     @SuppressWarnings("null")
-    public static MooringBayBlockEntity departureBay(ServerLevel level, TrackRoute route)
+    public static MooringBayBlockEntity departureBay(ServerLevel level, TradeRoute route)
     {
         if (route == null) return null;
-        for (TrackRoute.Segment segment : route.segments())
-            if (segment.type() == TrackRoute.SegmentType.MOORING && !segment.path().isEmpty())
+        for (TradeRoute.Segment segment : route.segments())
+            if (segment.type() == TradeRoute.SegmentType.MOORING && !segment.path().isEmpty())
         {
             net.minecraft.world.level.block.entity.BlockEntity be = level.getBlockEntity(segment.path().getFirst());
             return be instanceof MooringBayBlockEntity bay ? bay : null;
@@ -289,6 +515,11 @@ public final class AirRouteConnection
         if (!sourceResearched) return false;
 
         return source.getID() == destination.getID() || destination.getResearchManager().getResearchEffects().getEffectStrength(MCTPResearchConstants.AIR_TRADE) > 0;
+    }
+
+    private static boolean hasRequiredResearch(IColony colony)
+    {
+        return colony.getResearchManager().getResearchEffects().getEffectStrength(MCTPResearchConstants.AIR_TRADE) > 0;
     }
 
     /**
@@ -350,13 +581,13 @@ public final class AirRouteConnection
      * @param destinationLeg    destination Bay to building route
      * @return complete air-trade route
      */
-    private static TrackRoute compose(ServerLevel level,
+    private static TradeRoute compose(ServerLevel level,
         IColony sourceColony,
         IColony destinationColony,
         @Nonnull BlockPos sourceBay,
         @Nonnull BlockPos destinationBay,
-        TrackRoute sourceLeg,
-        TrackRoute destinationLeg)
+        TradeRoute sourceLeg,
+        TradeRoute destinationLeg)
     {
         boolean sameColony = sourceColony.getID() == destinationColony.getID();
         BlockPos sourceBorder = sameColony ? sourceBay : findBorder(level, sourceColony, sourceBay, destinationBay);
@@ -370,16 +601,16 @@ public final class AirRouteConnection
 
         if (levelDim == null) return null;
 
-        List<TrackRoute.Segment> segments = new ArrayList<>(sourceLeg.segments());
-        segments.add(TrackRoute.Segment.mooring(levelDim, sourceBay));
-        segments.add(TrackRoute.Segment.air(levelDim, endpointFlightPath(sourceBay, sourceCruiseBorder)));
-        segments.add(TrackRoute.Segment.airTransit(levelDim, sourceCruiseBorder, destinationCruiseBorder));
+        List<TradeRoute.Segment> segments = new ArrayList<>(sourceLeg.segments());
+        segments.add(TradeRoute.Segment.mooring(levelDim, sourceBay));
+        segments.add(TradeRoute.Segment.air(levelDim, endpointFlightPath(sourceBay, sourceCruiseBorder)));
+        segments.add(TradeRoute.Segment.airTransit(levelDim, sourceCruiseBorder, destinationCruiseBorder));
         List<BlockPos> arrival = endpointFlightPath(destinationBay, destinationCruiseBorder);
         java.util.Collections.reverse(arrival);
-        segments.add(TrackRoute.Segment.air(levelDim, arrival));
-        segments.add(TrackRoute.Segment.mooring(levelDim, destinationBay));
+        segments.add(TradeRoute.Segment.air(levelDim, arrival));
+        segments.add(TradeRoute.Segment.mooring(levelDim, destinationBay));
         segments.addAll(destinationLeg.segments());
-        return new TrackRoute(segments);
+        return new TradeRoute(segments);
     }
 
     /**

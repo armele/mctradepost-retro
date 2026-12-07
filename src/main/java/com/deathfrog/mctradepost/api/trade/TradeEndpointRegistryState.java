@@ -5,30 +5,30 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.StationData;
+import net.minecraft.core.GlobalPos;
 
 /** Mutable registry state kept separate from server-thread enforcement for focused testing. */
 final class TradeEndpointRegistryState
 {
-    private static final int MAXIMUM_ADAPTER_ID = -2;
-    private final Map<StationData, ITradeEndpoint> endpoints = new HashMap<StationData, ITradeEndpoint>();
+    private final Map<GlobalPos, ITradeEndpoint> endpoints = new HashMap<GlobalPos, ITradeEndpoint>();
 
-    void register(ITradeEndpoint endpoint)
+    TradeEndpointRegistrationResult register(ITradeEndpoint endpoint)
     {
-        StationData identity = endpoint.getTradeEndpointIdentity();
-        if (identity == null || identity.getColonyId() > MAXIMUM_ADAPTER_ID)
+        if (endpoint == null || endpoint.getTradeEndpointIdentity() == null)
         {
-            throw new IllegalArgumentException("Adapter endpoint IDs must be at or below -2.");
+            throw new IllegalArgumentException("A registered endpoint must provide an identity.");
         }
-        if (!identity.getDimension().equals(endpoint.getTradeEndpointDimension())
-            || !identity.getBuildingPosition().equals(endpoint.getTradeEndpointPosition()))
+        GlobalPos identity = endpoint.getTradeEndpointIdentity();
+        ITradeEndpoint existing = endpoints.putIfAbsent(identity, endpoint);
+        if (existing == null)
         {
-            throw new IllegalArgumentException("Endpoint identity must match its dimension and position.");
+            return TradeEndpointRegistrationResult.REGISTERED;
         }
-        if (endpoints.putIfAbsent(identity, endpoint) != null)
+        if (existing == endpoint)
         {
-            throw new IllegalStateException("A trade endpoint is already registered for " + identity);
+            return TradeEndpointRegistrationResult.ALREADY_REGISTERED;
         }
+        return TradeEndpointRegistrationResult.REGISTERED_ENDPOINT_CONFLICT;
     }
 
     boolean unregister(ITradeEndpoint endpoint)
@@ -36,7 +36,12 @@ final class TradeEndpointRegistryState
         return endpoint != null && endpoints.remove(endpoint.getTradeEndpointIdentity(), endpoint);
     }
 
-    ITradeEndpoint resolve(StationData identity)
+    void remove(GlobalPos identity)
+    {
+        endpoints.remove(identity);
+    }
+
+    ITradeEndpoint resolve(GlobalPos identity)
     {
         return endpoints.get(identity);
     }
@@ -46,9 +51,9 @@ final class TradeEndpointRegistryState
         return endpoint != null && endpoints.get(endpoint.getTradeEndpointIdentity()) == endpoint;
     }
 
-    List<StationData> identities()
+    List<GlobalPos> identities()
     {
-        return new ArrayList<StationData>(endpoints.keySet());
+        return new ArrayList<GlobalPos>(endpoints.keySet());
     }
 
     void clear()

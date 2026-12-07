@@ -17,8 +17,8 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 public class ChunkUtil
 {
     @SuppressWarnings("null")
-    @Nonnull public static final TicketType<ChunkPos> RAIL_TICKET =
-        TicketType.create("track_search", Comparator.comparingLong(ChunkPos::toLong), 2);
+    @Nonnull public static final TicketType<ChunkPos> ROUTE_SEARCH_TICKET =
+        TicketType.create("route_search", Comparator.comparingLong(ChunkPos::toLong), 2);
 
     @SuppressWarnings("null")
     @Nonnull public static final TicketType<ChunkPos> OUTPOST_TICKET =
@@ -83,6 +83,33 @@ public class ChunkUtil
     public static boolean ensureChunkLoadedByTicket(@Nonnull ServerLevel level, @Nonnull BlockPos pos, int radius, @Nonnull TicketType<ChunkPos> ticketType)
     {
         return ensureChunkLoadedByTicket(level, new ChunkPos(pos), radius, ticketType);
+    }
+
+    /**
+     * Adds a region ticket for the chunk containing a block position and ensures that the chunk is loaded.
+     * Unlike {@link #ensureChunkLoadedByTicket(ServerLevel, BlockPos, int, TicketType)}, this method adds the ticket even when the
+     * chunk is already resident. Callers must explicitly release the ticket when it is no longer needed.
+     *
+     * @param level the server level containing the chunk.
+     * @param pos the block position within the chunk.
+     * @param radius the region ticket radius.
+     * @param ticketType the ticket type to add.
+     * @return true if the chunk is loaded after adding the ticket.
+     */
+    public static boolean ensureChunkTicketed(@Nonnull final ServerLevel level,
+        @Nonnull final BlockPos pos,
+        final int radius,
+        @Nonnull final TicketType<ChunkPos> ticketType)
+    {
+        final ChunkPos chunkPos = new ChunkPos(pos);
+        level.getChunkSource().addRegionTicket(ticketType, chunkPos, radius, chunkPos);
+
+        if (!level.hasChunk(chunkPos.x, chunkPos.z))
+        {
+            level.getChunk(chunkPos.x, chunkPos.z, NullnessBridge.assumeNonnull(ChunkStatus.FULL), true);
+        }
+
+        return level.hasChunk(chunkPos.x, chunkPos.z);
     }
 
     /**

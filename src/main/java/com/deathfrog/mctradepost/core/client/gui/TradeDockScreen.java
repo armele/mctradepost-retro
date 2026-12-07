@@ -2,7 +2,6 @@ package com.deathfrog.mctradepost.core.client.gui;
 
 import javax.annotation.Nonnull;
 import com.deathfrog.mctradepost.core.inventory.TradeDockMenu;
-import com.deathfrog.mctradepost.core.entity.ai.workers.trade.WaterRouteRegistry;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -35,7 +34,7 @@ public class TradeDockScreen extends AbstractContainerScreen<TradeDockMenu>
     {
         super(menu, inventory, title);
         imageWidth = PANEL_WIDTH;
-        imageHeight = Math.min(176, 42 + Math.max(1, operationalLinkCount()) * ROW_HEIGHT);
+        imageHeight = Math.min(176, 42 + Math.max(1, menu.links().size()) * ROW_HEIGHT);
         inventoryLabelY = -1000;
     }
 
@@ -71,7 +70,7 @@ public class TradeDockScreen extends AbstractContainerScreen<TradeDockMenu>
     protected void renderLabels(@Nonnull GuiGraphics graphics, int mouseX, int mouseY)
     {
         graphics.drawString(font, title.copy().withStyle(ChatFormatting.BOLD), 8, 6, 0x404040, false);
-        if (operationalLinkCount() == 0)
+        if (menu.links().isEmpty())
         {
             int y = 25;
             for (FormattedCharSequence line : font.split(
@@ -85,16 +84,12 @@ public class TradeDockScreen extends AbstractContainerScreen<TradeDockMenu>
 
         int y = 22;
         int visible = Math.max(1, (imageHeight - 42) / ROW_HEIGHT);
-        int operationalIndex = 0;
+        int linkIndex = 0;
         int displayed = 0;
 
         for (TradeDockMenu.LinkView link : menu.links())
         {
-            if (link.status() != WaterRouteRegistry.Status.OPERATIONAL)
-            {
-                continue;
-            }
-            if (operationalIndex++ < scroll)
+            if (linkIndex++ < scroll)
             {
                 continue;
             }
@@ -116,11 +111,11 @@ public class TradeDockScreen extends AbstractContainerScreen<TradeDockMenu>
                 false);
             y += ROW_HEIGHT;
         }
-        int operationalLinks = operationalLinkCount();
-        if (operationalLinks > visible)
+        int linkCount = menu.links().size();
+        if (linkCount > visible)
         {
             Component range = Component.translatable("container.mctradepost.trade_dock.scroll",
-                scroll + 1, Math.min(operationalLinks, scroll + visible), operationalLinks);
+                scroll + 1, Math.min(linkCount, scroll + visible), linkCount);
             graphics.drawString(font, range, imageWidth - 8 - font.width(range), 6, 0x606060, false);
         }
     }
@@ -152,20 +147,7 @@ public class TradeDockScreen extends AbstractContainerScreen<TradeDockMenu>
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY)
     {
         int visible = Math.max(1, (imageHeight - 42) / ROW_HEIGHT);
-        scroll = Math.max(0, Math.min(Math.max(0, operationalLinkCount() - visible), scroll - (int) Math.signum(scrollY)));
+        scroll = Math.max(0, Math.min(Math.max(0, menu.links().size() - visible), scroll - (int) Math.signum(scrollY)));
         return true;
-    }
-
-    private int operationalLinkCount()
-    {
-        int count = 0;
-        for (TradeDockMenu.LinkView link : menu.links())
-        {
-            if (link.status() == WaterRouteRegistry.Status.OPERATIONAL)
-            {
-                count++;
-            }
-        }
-        return count;
     }
 }

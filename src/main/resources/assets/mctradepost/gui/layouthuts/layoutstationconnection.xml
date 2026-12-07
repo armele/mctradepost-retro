@@ -11,6 +11,8 @@
             <text id="location" size="140 11" pos="2 2" textalign="MIDDLE_LEFT" color="black"/>
             <image id="connectionIcon" size="10 10" pos="2 13" visible="false"/>
             <text id="status" size="126 11" pos="14 13" textalign="MIDDLE_LEFT" color="black"/>
+            <button id="wakeEndpoint" pos="136 13" size="10 10" visible="false"
+                    source="mctradepost:textures/gui/trade_wake.png"/>
             <button id="attemptConnection" pos="148 2" size="10 10"
                     source="minecolonies:textures/gui/builderhut/builder_button_mini.png"/>
             <button id="refreshRoute" pos="149 14" size="9 9"
