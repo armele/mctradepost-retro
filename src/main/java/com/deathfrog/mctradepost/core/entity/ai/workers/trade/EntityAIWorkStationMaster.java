@@ -43,9 +43,12 @@ import net.minecraft.world.item.ItemStack;
 import static com.minecolonies.api.entity.ai.statemachine.states.AIWorkerState.*;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import static com.deathfrog.mctradepost.api.util.TraceUtils.TRACE_STATION;
 
 public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStationMaster, BuildingStation>
@@ -74,6 +77,10 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
     protected static final int MATCHING_COOLDOWN_TIMER = 5;
     protected int matchingCooldown = MATCHING_COOLDOWN_TIMER;
+    private static final long PAYMENT_RETRY_TICKS = 200L;
+    private final Map<UUID, Long> paymentRetryAt = new HashMap<>();
+    private UUID lastDispatchAttempt;
+    private boolean scanMaterialsNext = true;
 
     public static final Map<StationData, Integer> remoteStationMessageCooldown = new HashMap<>();
 
@@ -121,7 +128,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * Decides what to do next. 
+     * Schedules station duties, alternating cargo scans and dispatch scans on export turns.
      * 
      * @return the next AI state to transition to.
      */
@@ -161,7 +168,9 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             if (building.getModule(MCTPBuildingModules.EXPORTS).exportCount() > 0)
             {
-                return StationMasterStates.FIND_MATCHING_OFFERS;
+                boolean scanMaterials = scanMaterialsNext;
+                scanMaterialsNext = !scanMaterialsNext;
+                return scanMaterials ? GET_MATERIALS : StationMasterStates.FIND_MATCHING_OFFERS;
             }
         }
 
@@ -220,11 +229,12 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * Selects a shipment or requests missing goods. Open, connected external destinations with stock on hand
-     * receive first consideration. Temporarily closed or unloaded adapters retain their configured orders.
+     * Selects the next dispatch in shipment ID order, wrapping after the last attempt.
+     * Temporarily closed or unloaded adapters retain their configured orders.
      *
      * @return The next AI state to transition to.
      */
+    @SuppressWarnings("null")
     protected IAIState findMatchingOffers()
     {
         if (!walkToBuilding())
@@ -243,29 +253,19 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             return AIWorkerState.DECIDE;
         }
 
-        int unsatisfiedNeeds = 0;
-
-        List<ExportData> deferred = new ArrayList<>();
-        List<ExportData> ordered = new ArrayList<>();
-        for (ExportData exportData : exportsModule.getExports())
+        long now = world.getGameTime();
+        paymentRetryAt.values().removeIf(retryAt -> retryAt <= now);
+        List<ExportData> ordered = new ArrayList<>(exportsModule.getExports());
+        ordered.sort(Comparator.comparing(ExportData::getShipmentId));
+        if (lastDispatchAttempt != null)
         {
-            StationData destination = exportData.getDestinationStationData();
-            if (!exportData.isReverse() && destination.isAdapterEndpoint() && building.shouldAttemptConnection(destination)
-                && exportData.getShipmentCountdown() != 0 && exportData.getShipDistance() < 0
-                && exportData.getLastShipDay() != building.getColony().getDay()
-                && !exportData.isInsufficientFunds() && hasLocalSupply(exportData))
+            int start = 0;
+            while (start < ordered.size() && ordered.get(start).getShipmentId().compareTo(lastDispatchAttempt) <= 0)
             {
-                RouteConnectionResult route = building.getRouteConnectionResult(destination);
-                ITradeEndpoint endpoint = destination.getEndpoint();
-                if (route != null && route.isConnected() && endpoint != null && endpoint.isOpenForTrade())
-                {
-                    ordered.add(exportData);
-                    continue;
-                }
+                start++;
             }
-            deferred.add(exportData);
+            Collections.rotate(ordered, -start);
         }
-        ordered.addAll(deferred);
 
         for (ExportData exportData : ordered)
         {
@@ -302,94 +302,43 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             final StationData dest = exportData.getDestinationStationData();
             final ITradeEndpoint remote = dest.getEndpoint();
             final RouteConnectionResult conn = building.getRouteConnectionResult(dest);
-            if (dest.isAdapterEndpoint() && (remote == null || !remote.isOpenForTrade()
-                || conn == null || !conn.isConnected()))
+            if (dest.isAdapterEndpoint() && (remote == null || !remote.isOpenForTrade()))
             {
-                if (!hasLocalSupply(exportData) && !hasOpenExportRequest(exportData.getTradeItem().getItemStack()))
-                {
-                    unsatisfiedNeeds++;
-                }
                 continue;
             }
 
-            // 1) Destination must exist or we eliminate the order
             IAIState state = resolveDestinationOrEliminate(exportData);
             if (state != null)
             {
                 return state;
             }
 
-            // 2) Connection lookup or check
-            state = getConnectionOrCheck(conn, dest, exportData);
-            if (state != null)
+            // Route validation runs independently of export dispatch.
+            if (conn == null || !conn.isConnected())
             {
-                return state;
+                continue;
             }
 
-            final boolean stationConnected = conn.isConnected();
-
-            // 3) If not an outpost, the remote must still offer the trade.
             state = validateRemoteImportOrEliminate(dest, exportData);
             if (state != null)
             {
                 return state;
             }
 
-            // 4) Do we have the goods locally?
-            final boolean hasExports = hasLocalSupply(exportData);
-
-            // 5) Remote must be staffed, else eliminate
             state = ensureRemoteStaffedOrEliminate(remote, exportData);
             if (state != null)
             {
                 return state;
             }
 
-            // 6) Decide next state based on supply and connection before reserving buyer funds.
-            if (hasExports)
+            if (paymentRetryAt.containsKey(exportData.getShipmentId()) || !hasLocalSupply(exportData))
             {
-                if (!stationConnected)
-                {
-                    TraceUtils.dynamicTrace(TRACE_STATION,
-                        () -> LOGGER.info("No connection to remote station for export of {} - check connection (status {}).",
-                            exportData.getTradeItem(),
-                            conn));
-                    currentRemoteStation = dest;
-                    return StationMasterStates.CHECK_CONNECTION;
-                }
-
-                TraceUtils.dynamicTrace(TRACE_STATION,
-                    () -> LOGGER.info("Supply of {} {} is available - validating final dispatch conditions.",
-                        exportData.getQuantity(),
-                        exportData.getTradeItem()));
-                currentExport = exportData;
-                return StationMasterStates.SEND_SHIPMENT;
+                continue;
             }
-            else
-            {
-                if (dest.isOutpost())
-                {
-                    TraceUtils.dynamicTrace(TRACE_STATION,
-                        () -> LOGGER.info("Colony {}: Outpost export of {} is waiting on outpost request logistics; not requesting generic station materials.",
-                            building.getColony().getID(),
-                            exportData.getTradeItem().getItem()));
-                    continue;
-                }
 
-                TraceUtils.dynamicTrace(TRACE_STATION,
-                    () -> LOGGER
-                        .info("Colony {}: Supplies needed to export {}: {}.", building.getColony().getID(), exportData.getTradeItem().getItem(), exportData.getQuantity()));
-                unsatisfiedNeeds++;
-                // keep scanning other exports
-            }
-        }
-
-        final int finalNeeds = unsatisfiedNeeds;
-
-        if (unsatisfiedNeeds > 0)
-        {
-            TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {}: Total unsatisified needs: ", finalNeeds));
-            return AIWorkerState.GET_MATERIALS;
+            lastDispatchAttempt = exportData.getShipmentId();
+            currentExport = exportData;
+            return StationMasterStates.SEND_SHIPMENT;
         }
 
         currentExport = null;
@@ -439,26 +388,6 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                     e.getCost()));
             currentExport = e;
             return StationMasterStates.ELIMINATE_OLD_ORDER;
-        }
-        return null;
-    }
-
-    /**
-     * Checks if the remote station is connected and offers the trade.
-     * If the connection is unknown (null), the export is marked for removal and the AI state is set to CHECK_CONNECTION.
-     * @param conn The connection result between the local station and the remote station.
-     * @param dest The station data object of the remote station.
-     * @param e The export data object containing the trade item, cost, and destination station data.
-     * @return The next AI state to transition to, or null if no transition is needed.
-     */
-    protected IAIState getConnectionOrCheck(final RouteConnectionResult conn, final StationData dest, final ExportData e)
-    {
-        if (conn == null)
-        {
-            TraceUtils.dynamicTrace(TRACE_STATION,
-                () -> LOGGER.info("UNKNOWN connection to remote station for export of {}.", e.getTradeItem()));
-            currentRemoteStation = dest;
-            return StationMasterStates.CHECK_CONNECTION;
         }
         return null;
     }
@@ -594,8 +523,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             RouteConnectionResult tcr = ((BuildingStation) building).getRouteConnectionResult(currentExport.getDestinationStationData());
             if (tcr == null || !tcr.isConnected())
             {
-                currentRemoteStation = currentExport.getDestinationStationData();
-                return StationMasterStates.CHECK_CONNECTION;
+                currentExport = null;
+                return DECIDE;
             }
 
             int routeDistance = tcr.getRouteDistance();
@@ -623,12 +552,13 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 job.clearGasShortage();
                 if (destinationEndpoint == null && currentExport.getDestinationStationData().isAdapterEndpoint())
                 {
+                    currentExport = null;
                     return AIWorkerState.DECIDE;
                 }
-                currentRemoteStation = currentExport.getDestinationStationData();
                 tcr.setConnected(false);
-                building.putRouteConnectionResult(currentRemoteStation, tcr);
-                return StationMasterStates.CHECK_CONNECTION;
+                building.putRouteConnectionResult(currentExport.getDestinationStationData(), tcr);
+                currentExport = null;
+                return DECIDE;
             }
 
             int gasCost = AirRouteConnection.liftingGasCost(tcr.getRoute());
@@ -638,8 +568,10 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             {
                 releasePaymentReservation(currentExport);
                 if (job.noteGasShortage(MCTPConfig.gasComplaintAttempts.get()))
+                {
                     worker.getCitizenData().triggerInteraction(new StandardInteraction(
                         net.minecraft.network.chat.Component.translatable(com.deathfrog.mctradepost.apiimp.initializer.MCTPInteractionInitializer.NO_LIFTING_GAS), ChatPriority.BLOCKING));
+                }
                 currentExport = null;
                 incrementActionsDoneAndDecSaturation();
                 return AIWorkerState.DECIDE;
@@ -648,6 +580,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             if (!reserveRemotePayment(destinationEndpoint, currentExport))
             {
+                paymentRetryAt.put(currentExport.getShipmentId(), world.getGameTime() + PAYMENT_RETRY_TICKS);
                 notifyInsufficientFundsAndCooldown(destinationEndpoint,
                     currentExport.getDestinationStationData(), currentExport);
                 building.markTradesDirty();
@@ -704,7 +637,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
 
             worker.getCitizenExperienceHandler().addExperience(BASE_XP_EXISTING_TRACK);
             GhostCartEntity cart = currentExport.spawnCartForTrade(tcr.getRoute());
-            if (cart == null) {
+            if (cart == null)
+            {
                 TraceUtils.dynamicTrace(TRACE_STATION, () -> LOGGER.info("Colony {} send shipment: Could not spawn cart for export: {}", building.getColony().getID(), currentExport));
             }
 
@@ -1080,7 +1014,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
     }
 
     /**
-     * Method for the AI to try to get the materials needed for the task they're doing. Will request if there are no materials
+     * Requests shortages for eligible exports, including trades at temporarily unavailable external endpoints.
      *
      * @return the new IAIState after doing this
      */
@@ -1104,9 +1038,9 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 continue;
             }
 
-            if (exportData.getQuantity() == 0)
+            if (exportData.getQuantity() <= 0 || exportData.getTradeItem().getItemStack().isEmpty()
+                || exportData.getShipmentCountdown() == 0 || isAlreadyShippingToday(exportData))
             {
-                // No need to request zero quantity exports
                 continue;
             }
 
@@ -1117,8 +1051,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             }
 
             StationData destination = exportData.getDestinationStationData();
-            if (destination.isAdapterEndpoint()
-                && (!building.shouldAttemptConnection(destination) || exportData.getShipmentCountdown() == 0))
+            if (!building.shouldAttemptConnection(destination))
             {
                 continue;
             }
@@ -1134,7 +1067,8 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
             itemList.clear();
             int quantity = exportData.getQuantity();
             
-            int amountStillNeeded = quantity - availableExportItemCount;
+            int shortage = quantity - availableExportItemCount;
+            int amountStillNeeded = shortage;
 
             while (amountStillNeeded > 0)
             {
@@ -1156,7 +1090,7 @@ public class EntityAIWorkStationMaster extends AbstractEntityAIInteract<JobStati
                 continue;
             }
 
-            worker.getCitizenData().createRequestAsync(new StackList(itemList, BuildingStation.EXPORT_ITEMS, quantity));
+            worker.getCitizenData().createRequestAsync(new StackList(itemList, BuildingStation.EXPORT_ITEMS, shortage));
         }
 
         setDelay(2);
