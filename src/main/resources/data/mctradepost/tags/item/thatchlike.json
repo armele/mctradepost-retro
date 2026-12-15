@@ -9,6 +9,10 @@
     {
       "id": "biomeswevegone:cattail_thatch",
       "required": false
+    },
+    {
+      "id": "millenaire:thatch",
+      "required": false
     }
   ]
 }
