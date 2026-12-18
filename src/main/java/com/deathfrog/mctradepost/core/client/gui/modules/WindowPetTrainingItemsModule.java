@@ -2,7 +2,8 @@ package com.deathfrog.mctradepost.core.client.gui.modules;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.colony.buildings.moduleviews.PetTrainingItemsModuleView;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.core.livestock.LivestockPacket;
+import com.deathfrog.mctradepost.core.livestock.TrainingOffer;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
@@ -27,7 +28,7 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Logger;
@@ -56,7 +57,7 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
      * Resource scrolling list.
      */
     private final ScrollingList petList;
-    private final Map<PetTypes, Entity> previewEntities = new EnumMap<>(PetTypes.class);
+    private final Map<TrainingOffer, Entity> previewEntities = new HashMap<>();
     protected final int husbandryResearch;
     protected final int exoticLevelResearch;
 
@@ -124,7 +125,9 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
         petList.show();
         petList.setDataProvider(new ScrollingList.DataProvider()
         {
-            List<PetTypes> activePetTypes = new ArrayList<PetTypes>();
+            private final List<TrainingOffer> activePetTypes = new ArrayList<>();
+            private final List<TrainingOffer> pets = TrainingOffer.pets();
+            private List<TrainingOffer> displayed;
 
             /**
              * The number of rows of the list.
@@ -135,20 +138,20 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
             public int getElementCount()
             {
 
-                if (activePetTypes.size() > 0) return activePetTypes.size();
-
-                // Make the list smart enough to be research-aware.
-                for (PetTypes type : PetTypes.values())
+                List<TrainingOffer> offers = moduleView.displaysPets() ? pets : LivestockPacket.clientOffers();
+                if (displayed != offers)
                 {
-                    // Skip pets whose exotic level is not supported by research.
-                    if (type.getExoticLevel() > exoticLevelResearch) continue;
-
-                    if (type.isPet() == moduleView.displaysPets())
+                    displayed = offers;
+                    activePetTypes.clear();
+                    previewEntities.clear();
+                    for (TrainingOffer offer : offers)
                     {
-                        activePetTypes.add(type);
+                        if (offer.exoticLevel() <= exoticLevelResearch)
+                        {
+                            activePetTypes.add(offer);
+                        }
                     }
                 }
-
                 return activePetTypes.size();
             }
 
@@ -158,6 +161,7 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
              * @param index   the index of the row/list element.
              * @param rowPane the parent Pane for the row, containing the elements to update.
              */
+            @SuppressWarnings("null")
             @Override
             public void updateElement(final int index, @NotNull final Pane rowPane)
             {
@@ -170,12 +174,12 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
 
                 final EntityIcon entityIcon = rowPane.findPaneOfTypeByID(ENTITY_ICON, EntityIcon.class);
 
-                PetTypes petTypeEntry = activePetTypes.get(index);
+                TrainingOffer petTypeEntry = activePetTypes.get(index);
                 // Keep one preview entity per type for the lifetime of this screen. PetCat
                 // randomizes its variant when constructed, so recreating it on every list
                 // refresh caused the displayed coat to flash rapidly between variants.
                 Entity previewEntity = previewEntities.computeIfAbsent(petTypeEntry,
-                    type -> type.getEntityType().create(level));
+                    type -> type.entityType().create(level));
                 
                 if (previewEntity != null)
                 {
@@ -185,8 +189,8 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
                     hoverPaneBuilder.build();
                     entityIcon.show();
                     final Text petType = rowPane.findPaneOfTypeByID(LABEL_TYPE, Text.class);
-                    Component type = petTypeEntry.getEntityType().getDescription();
-                    String typeText = type.getString() + "";
+                    Component type = petTypeEntry.entityType().getDescription();
+                    String typeText = type.getString();
                     petType.setText(Component.literal(typeText));       // If we use the component directly it comes out white for some reason
                     petType.setColors(Color.getByName("black", 0));
                 }
@@ -196,17 +200,17 @@ public class WindowPetTrainingItemsModule extends AbstractModuleWindow<PetTraini
                 }
 
                 final ItemIcon trainingStackDisplay = rowPane.findPaneOfTypeByID(LABEL_TRAINING_ITEM, ItemIcon.class);
-                if (!petTypeEntry.getTrainingItem().isEmpty())
+                if (!petTypeEntry.trainingStack().isEmpty())
                 {
                     trainingStackDisplay.setVisible(true);
-                    trainingStackDisplay.setItem(petTypeEntry.getTrainingItem());
+                    trainingStackDisplay.setItem(petTypeEntry.trainingStack());
                 }
 
                 final ItemIcon coinStackDisplay = rowPane.findPaneOfTypeByID(LABEL_COIN_ITEM, ItemIcon.class);
-                if (petTypeEntry.getCoinCost() > 0)
+                if (petTypeEntry.coinCost() > 0)
                 {
                     coinStackDisplay.setVisible(true);
-                    coinStackDisplay.setItem(new ItemStack(NullnessBridge.assumeNonnull(BuildingMarketplace.tradeCurrency()), petTypeEntry.getCoinCost()));
+                    coinStackDisplay.setItem(new ItemStack(NullnessBridge.assumeNonnull(BuildingMarketplace.tradeCurrency()), petTypeEntry.coinCost()));
                 }
             }
 

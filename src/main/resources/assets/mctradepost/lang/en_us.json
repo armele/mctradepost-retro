@@ -655,6 +655,7 @@
     "mctradepost.marketplace.minted": "Trade Coins (‡) Minted!",
     "mctradepost.marketplace.maxwithdrawal": "A max of 512 Trade Coins (‡) can be withdrawn at once.",
     "jei.mctradepost.rituals": "Wishing Well Rituals",
+    "jei.mctradepost.ritual.external": "Ritual effect: %s",
     "jei.mctradepost.tooltip.wishingwell": "Wishing Well: 2x2 water surrounded by Mixed Stone",
     "com.mctradepost.resort.guest.full_inventory": "A resort guest's inventory is full.",
     "com.mctradepost.outpost.full_inventory": "Outpost inventory is full. Help me empty it, or mark some items to be shipped back to the Colony station.",

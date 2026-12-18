@@ -1,6 +1,8 @@
 package com.deathfrog.mctradepost.core.event.wishingwell.ritual;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
+import com.deathfrog.mctradepost.api.wishingwell.IRitualHandler;
+import com.deathfrog.mctradepost.api.wishingwell.RitualHandlerRegistry;
 import com.mojang.serialization.JsonOps;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
@@ -36,10 +38,11 @@ public class RitualManager extends SimpleJsonResourceReloadListener
      * Called when the resource manager is reloading resources. This method is responsible for loading all rituals from the given
      * jsonMap and registering them in the rituals map.
      *
-     * @param jsonMap         a map from resource location to the json element representing the ritual.
+     * @param objectMap         a map from resource location to the json element representing the ritual.
      * @param resourceManager the resource manager that is reloading resources.
      * @param profiler        the profiler to use when loading the rituals.
      */
+    @SuppressWarnings("null")
     @Override
     protected void apply(@Nonnull Map<ResourceLocation, JsonElement> objectMap,
         @Nonnull ResourceManager resourceManager,
@@ -49,20 +52,55 @@ public class RitualManager extends SimpleJsonResourceReloadListener
 
         MCTradePostMod.LOGGER.info("Ritual map size: {}", objectMap.size());
 
-        objectMap.forEach((id, json) -> {
-            MCTradePostMod.LOGGER.info("Decoding ritual: {}", id);
-
-            RitualDefinition.CODEC.decode(JsonOps.INSTANCE, json).result().ifPresent(pair -> {
-                RitualDefinition def = pair.getFirst();
-
-                if (def != null) 
+        Map<ResourceLocation, ResourceLocation> companions = new HashMap<>();
+        for (Map.Entry<ResourceLocation, JsonElement> entry : objectMap.entrySet())
+        {
+            ResourceLocation id = entry.getKey();
+            try
+            {
+                RitualDefinition definition = RitualDefinition.CODEC.parse(JsonOps.INSTANCE, entry.getValue()).getOrThrow();
+                IRitualHandler handler = RitualHandlerRegistry.find(definition.effect()).orElse(null);
+                if (handler != null)
                 {
-                    rituals.put(id, new RitualDefinitionHelper(id, def));
+                    handler.validate(id, definition);
                 }
-            });
-        });
+                else if (!isBuiltIn(definition.effect()))
+                {
+                    MCTradePostMod.LOGGER.warn("Ritual {} has no handler for {}", id, definition.effect());
+                }
+
+                RitualDefinitionHelper helper = new RitualDefinitionHelper(id, definition);
+                if (ResourceLocation.tryParse(definition.coinType()) == null || helper.getCoinAsItem() == null)
+                {
+                    throw new IllegalArgumentException("Unknown coin " + definition.coinType());
+                }
+                ResourceLocation previous = companions.putIfAbsent(definition.companionItem(), id);
+                if (previous != null)
+                {
+                    rituals.remove(previous);
+                    MCTradePostMod.LOGGER.error("Disabling conflicting rituals {} and {} for {}", previous, id, definition.companionItem());
+                    continue;
+                }
+                rituals.put(id, helper);
+            }
+            catch (RuntimeException exception)
+            {
+                MCTradePostMod.LOGGER.error("Rejected ritual {}", id, exception);
+            }
+        }
 
         MCTradePostMod.LOGGER.info("Loaded {} ritual definitions", rituals.size());
+    }
+
+    private static boolean isBuiltIn(String effect)
+    {
+        return switch (effect)
+        {
+            case RITUAL_EFFECT_SLAY, RITUAL_EFFECT_WEATHER, RITUAL_EFFECT_SUMMON, RITUAL_EFFECT_TRANSFORM,
+                RITUAL_EFFECT_COMMUNITY, RITUAL_EFFECT_OUTPOST, RITUAL_EFFECT_KNOWLEDGE, RITUAL_EFFECT_RESURRECTION,
+                RITUAL_EFFECT_SOWING, RITUAL_EFFECT_UNDERSTANDING -> true;
+            default -> false;
+        };
     }
 
     /**

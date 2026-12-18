@@ -4,7 +4,10 @@ import java.util.List;
 import javax.annotation.Nonnull;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
+import com.deathfrog.mctradepost.api.wishingwell.IRitualDefinition;
+import com.deathfrog.mctradepost.api.wishingwell.RitualHandlerRegistry;
 import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualDefinitionHelper;
+import net.minecraft.client.resources.language.I18n;
 import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualManager;
 import com.deathfrog.mctradepost.core.event.wishingwell.ritual.UnderstandingGuideBook;
 import com.deathfrog.mctradepost.item.CoinItem;
@@ -121,7 +124,7 @@ public class RitualCategory implements IRecipeCategory<RitualDefinitionHelper>
     {
         ItemStack companion = new ItemStack(BuiltInRegistries.ITEM.get(recipe.companionItem()), recipe.companionItemCount());
         Item coinItem = recipe.getCoinAsItem();
-        Item targetItem = recipe.getTargetAsItem();
+        Item targetItem = RitualManager.RITUAL_EFFECT_TRANSFORM.equals(recipe.effect()) ? recipe.getTargetAsItem() : null;
 
         if (coinItem == null) 
         {
@@ -198,9 +201,22 @@ public class RitualCategory implements IRecipeCategory<RitualDefinitionHelper>
         @Nonnull final RitualDefinitionHelper recipe,
         @Nonnull final IFocusGroup focuses)
     {
-        String effectinfo = recipe.describe();
+        String key = IRitualDefinition.descriptionKey(recipe.getId());
+        Component description;
+        if (I18n.exists(key))
+        {
+            description = Component.translatable(key);
+        }
+        else if (RitualHandlerRegistry.find(recipe.effect()).isPresent())
+        {
+            description = Component.translatable("jei.mctradepost.ritual.external", recipe.effect());
+        }
+        else
+        {
+            description = Component.literal(recipe.describe());
+        }
 
-        builder.addText(Component.literal(effectinfo), getWidth() - TEXT_XPOS, HEIGHT)
+        builder.addText(description, getWidth() - TEXT_XPOS, HEIGHT)
             .setPosition(TEXT_XPOS, 0)
             .setColor(ChatFormatting.BLACK.getColor());
 

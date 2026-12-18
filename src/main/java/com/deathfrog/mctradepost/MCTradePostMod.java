@@ -22,7 +22,8 @@ import com.deathfrog.mctradepost.api.entity.pets.PetFox;
 import com.deathfrog.mctradepost.api.entity.pets.PetDragon;
 import com.deathfrog.mctradepost.api.entity.pets.PetParrot;
 import com.deathfrog.mctradepost.api.entity.pets.PetPanda;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.core.livestock.LivestockManager;
+import com.deathfrog.mctradepost.core.livestock.LivestockPacket;
 import com.deathfrog.mctradepost.api.entity.pets.PetWolf;
 import com.deathfrog.mctradepost.api.items.MCTPModDataComponents;
 import com.deathfrog.mctradepost.api.items.datacomponent.DimensionalLinkageRecord;
@@ -518,19 +519,19 @@ public class MCTradePostMod
         () -> new Item(new Item.Properties()));
 
     public static final DeferredItem<WishGatheringItem> WISH_GATHERING_COW = ITEMS.register("wish_gathering_cow",
-        () -> new WishGatheringItem(new Item.Properties(), PetTypes.COW));
+        () -> new WishGatheringItem(new Item.Properties()));
         
     public static final DeferredItem<WishGatheringItem> WISH_GATHERING_PIG = ITEMS.register("wish_gathering_pig",
-        () -> new WishGatheringItem(new Item.Properties(), PetTypes.PIG));
+        () -> new WishGatheringItem(new Item.Properties()));
 
     public static final DeferredItem<WishGatheringItem> WISH_GATHERING_CHICKEN = ITEMS.register("wish_gathering_chicken",
-        () -> new WishGatheringItem(new Item.Properties(), PetTypes.CHICKEN));
+        () -> new WishGatheringItem(new Item.Properties()));
 
     public static final DeferredItem<WishGatheringItem> WISH_GATHERING_SHEEP = ITEMS.register("wish_gathering_sheep",
-        () -> new WishGatheringItem(new Item.Properties(), PetTypes.SHEEP));
+        () -> new WishGatheringItem(new Item.Properties()));
 
     public static final DeferredItem<WishGatheringItem> WISH_GATHERING_HORSE = ITEMS.register("wish_gathering_horse",
-        () -> new WishGatheringItem(new Item.Properties(), PetTypes.HORSE));
+        () -> new WishGatheringItem(new Item.Properties()));
 
     public static final DeferredItem<Item> WISH_SHELTER = ITEMS.register("wish_shelter",
         () -> new Item(new Item.Properties()));
@@ -1601,6 +1602,8 @@ public class MCTradePostMod
             );   
             
             // Register the payload handler for the ConfigurationPacket - used to update the client with ritual recipes they need to be aware of.
+            registrar.playToClient(LivestockPacket.TYPE, LivestockPacket.CODEC, (payload, context) -> payload.apply());
+
             registrar.playToClient(
                 RitualPacket.TYPE,
                 RitualPacket.RITUAL_CODEC,
@@ -1664,9 +1667,15 @@ public class MCTradePostMod
                 }
             }
 
+            /**
+             * Synchronizes server data on login and after a datapack reload.
+             *
+             * @param event recipients and server for this synchronization
+             */
             @SubscribeEvent
             public static void onDatapackSync(OnDatapackSyncEvent event)
             {
+                LivestockManager.sync(event);
                 FocusedForagingIndex.rebuild(event.getPlayerList().getServer());
                 ServerPlayer localPlayer = event.getPlayer();
 
@@ -1746,9 +1755,15 @@ public class MCTradePostMod
 
     }
 
+    /**
+     * Registers server datapack loaders.
+     *
+     * @param e reload listener registration event
+     */
     @SubscribeEvent
-    public void onAddReloadListener(AddReloadListenerEvent e) 
+    public void onAddReloadListener(AddReloadListenerEvent e)
     {
+        e.addListener(new LivestockManager());
         e.addListener(new ItemValueManager());
     }
 

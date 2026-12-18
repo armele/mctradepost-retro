@@ -25,7 +25,7 @@ public record RitualPacket(Map<ResourceLocation, RitualDefinition> rituals) impl
         new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(MCTradePostMod.MODID, "sync_rituals"));
 
     @SuppressWarnings("null")
-    public static final Codec<RitualPacket> CODEC = Codec.unboundedMap(ResourceLocation.CODEC, RitualDefinition.CODEC)
+    public static final Codec<RitualPacket> CODEC = Codec.unboundedMap(ResourceLocation.CODEC, RitualDefinition.NETWORK_CODEC)
         .fieldOf("rituals")
         .codec()
         .xmap(RitualPacket::new, RitualPacket::rituals);

@@ -3,6 +3,9 @@ package com.deathfrog.mctradepost.core.event.wishingwell.ritual;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.UUID;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerPlayer;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.item.CoinItem;
@@ -34,6 +37,41 @@ public class RitualState
     public List<ItemEntity> diamondCoins = null;
     public List<ItemEntity> companionItems = null;
     public long lastUsed = 0L;
+    public RitualDefinition originalDefinition;
+    public UUID offeringPlayerId;
+    public CompoundTag handlerData = new CompoundTag();
+    public int attemptLimit = 6;
+    public int intervalTicks;
+    public long nextAttempt;
+
+    /**
+     * Captures ownership of exactly the companion stacks selected for payment, in consumption order.
+     * Unknown or mixed ownership leaves the ID unset. Coins never determine the player.
+     *
+     * @param definition configuration of the newly selected ritual
+     */
+    public void prepare(RitualDefinition definition)
+    {
+        originalDefinition = definition;
+        handlerData = new CompoundTag();
+        offeringPlayerId = null;
+        int remaining = definition.companionItemCount();
+        for (ItemEntity entity : companionItems)
+        {
+            if (!(entity.getOwner() instanceof ServerPlayer player)
+                || (offeringPlayerId != null && !offeringPlayerId.equals(player.getUUID())))
+            {
+                offeringPlayerId = null;
+                return;
+            }
+            offeringPlayerId = player.getUUID();
+            remaining -= entity.getItem().getCount();
+            if (remaining <= 0)
+            {
+                return;
+            }
+        }
+    }
 
     /**
      * Starts a pending ritual and records the items held in escrow.
@@ -122,6 +160,12 @@ public class RitualState
         this.pendingStartedGameTime = 0L;
         this.pendingAttempts = 0;
         this.escrowedItems.clear();
+        originalDefinition = null;
+        offeringPlayerId = null;
+        handlerData = new CompoundTag();
+        nextAttempt = 0L;
+        intervalTicks = 0;
+        attemptLimit = 6;
     }
 
     /**

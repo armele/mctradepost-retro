@@ -33,16 +33,30 @@ public final class ResurrectionRitualProcessor
 {
     private ResurrectionRitualProcessor() {}
 
+    /**
+     * Validates the bound wish and charges its dynamic resurrection cost.
+     *
+     * @param marketplace owning Marketplace
+     * @param wellPos well center
+     * @param state prepared offering including the identified thrower when known
+     * @return outcome for Trade Post payment processing
+     */
     @SuppressWarnings("null")
     public static RitualState.RitualResult process(@Nonnull BuildingMarketplace marketplace, @Nonnull BlockPos wellPos,
         @Nonnull RitualState state)
     {
         ServerLevel level = (ServerLevel) marketplace.getColony().getWorld();
-        ItemEntity wishEntity = state.companionItems.stream()
-            .filter(entity -> entity.getItem().is(MCTradePostMod.WISH_RESURRECTION.get()))
-            .findFirst().orElse(null);
+        ItemEntity wishEntity = null;
+        for (ItemEntity entity : state.companionItems)
+        {
+            if (entity.getItem().is(MCTradePostMod.WISH_RESURRECTION.get()))
+            {
+                wishEntity = entity;
+                break;
+            }
+        }
         ResurrectionWishRecord binding = wishEntity == null ? null : WishResurrectionItem.binding(wishEntity.getItem());
-        UUID thrower = wishEntity != null && wishEntity.getOwner() != null ? wishEntity.getOwner().getUUID() : null;
+        UUID thrower = state.offeringPlayerId;
         UUID notificationPlayer = thrower != null ? thrower : binding == null ? null : binding.bindingPlayer();
 
         if (binding == null)

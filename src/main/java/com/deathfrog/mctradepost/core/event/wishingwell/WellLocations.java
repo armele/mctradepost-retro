@@ -9,6 +9,9 @@ import java.util.Set;
 import javax.annotation.Nonnull;
 
 import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualState;
+import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualDefinition;
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import com.minecolonies.api.util.NBTUtils;
 
 import net.minecraft.core.BlockPos;
@@ -28,6 +31,13 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
     private static final String TAG_PENDING_ATTEMPTS = "PendingAttempts";
     private static final String TAG_PENDING_RITUAL = "PendingRitual";
     private static final String TAG_PENDING_STARTED = "PendingStarted";
+    private static final String TAG_PLAYER = "OfferingPlayer";
+    private static final String TAG_DATA = "HandlerData";
+    private static final String TAG_DEFINITION = "OriginalDefinition";
+    private static final String TAG_LIMIT = "AttemptLimit";
+    private static final String TAG_INTERVAL = "RetryInterval";
+    private static final String TAG_NEXT = "NextAttempt";
+    private static final String TAG_LAST_USED = "LastUsed";
     private static final String TAG_POSITION = "Pos";
 
     private final Map<BlockPos, RitualState> activeRituals = new HashMap<>();
@@ -54,7 +64,10 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
             BlockPos pos = entry.getKey();
             RitualState state = entry.getValue();
 
-            if (pos == null) continue;
+            if (pos == null)
+            {
+                continue;
+            }
 
             CompoundTag ritualTag = new CompoundTag();
             Tag posTag = NBTUtils.writeBlockPos(pos);
@@ -64,13 +77,27 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
                 ritualTag.put(TAG_POSITION, posTag);
             }
 
-            ritualTag.putLong("LastUsed", state.lastUsed);
+            ritualTag.putLong(TAG_LAST_USED, state.lastUsed);
 
             if (state.isPending())
             {
                 ritualTag.putString(TAG_PENDING_RITUAL, state.getPendingRitualId().toString());
                 ritualTag.putLong(TAG_PENDING_STARTED, state.getPendingStartedGameTime());
                 ritualTag.putInt(TAG_PENDING_ATTEMPTS, state.getPendingAttempts());
+
+                if (state.offeringPlayerId != null)
+                {
+                    ritualTag.putUUID(TAG_PLAYER, state.offeringPlayerId);
+                }
+                if (state.originalDefinition != null)
+                {
+                    ritualTag.putString(TAG_DEFINITION, RitualDefinition.CODEC.encodeStart(JsonOps.INSTANCE,
+                        state.originalDefinition).getOrThrow().toString());
+                }
+                ritualTag.put(TAG_DATA, state.handlerData.copy());
+                ritualTag.putInt(TAG_LIMIT, state.attemptLimit);
+                ritualTag.putInt(TAG_INTERVAL, state.intervalTicks);
+                ritualTag.putLong(TAG_NEXT, state.nextAttempt);
 
                 ListTag escrowedItems = new ListTag();
                 for (ItemStack stack : state.getEscrowedItems())
@@ -105,7 +132,7 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
         for (Tag t : ritualList)
         {
             CompoundTag ritualTag = (CompoundTag) t;
-            BlockPos pos = NBTUtils.readBlockPos(ritualTag.getCompound(TAG_POSITION));
+            BlockPos pos = NBTUtils.readBlockPos(ritualTag.get(TAG_POSITION));
 
             RitualState state = new RitualState();
 
@@ -115,7 +142,7 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
             state.diamondCoins = null;
             state.companionItems = null;
 
-            state.lastUsed = ritualTag.getLong("LastUsed");
+            state.lastUsed = ritualTag.getLong(TAG_LAST_USED);
 
             if (ritualTag.contains(TAG_PENDING_RITUAL, Tag.TAG_STRING))
             {
@@ -129,7 +156,30 @@ public class WellLocations implements INBTSerializable<CompoundTag> {
                         escrowedItems.add(ItemStack.parseOptional(provider, itemList.getCompound(itemIndex)));
                     }
                     state.beginPending(ritualId, ritualTag.getLong(TAG_PENDING_STARTED), escrowedItems);
-                    int savedAttempts = ritualTag.getInt(TAG_PENDING_ATTEMPTS);
+                    if (ritualTag.hasUUID(TAG_PLAYER))
+                    {
+                        state.offeringPlayerId = ritualTag.getUUID(TAG_PLAYER);
+                    }
+                    if (ritualTag.contains(TAG_DEFINITION))
+                    {
+                        try
+                        {
+                            state.originalDefinition = RitualDefinition.CODEC.parse(JsonOps.INSTANCE,
+                                JsonParser.parseString(ritualTag.getString(TAG_DEFINITION))).getOrThrow();
+                        }
+                        catch (RuntimeException exception)
+                        {
+                            WishingWellHandler.LOGGER.warn("Cannot restore definition of pending ritual {} at {}", ritualId, pos, exception);
+                        }
+                    }
+                    state.handlerData = ritualTag.getCompound(TAG_DATA).copy();
+                    if (ritualTag.contains(TAG_LIMIT))
+                    {
+                        state.attemptLimit = Math.clamp(ritualTag.getInt(TAG_LIMIT), 1, 100);
+                    }
+                    state.intervalTicks = Math.clamp(ritualTag.getInt(TAG_INTERVAL), 0, 72000);
+                    state.nextAttempt = ritualTag.getLong(TAG_NEXT);
+                    int savedAttempts = Math.min(state.attemptLimit, ritualTag.getInt(TAG_PENDING_ATTEMPTS));
                     while (state.getPendingAttempts() < savedAttempts)
                     {
                         state.incrementPendingAttempts();

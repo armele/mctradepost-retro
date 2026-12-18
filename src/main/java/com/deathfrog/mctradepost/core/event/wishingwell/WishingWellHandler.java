@@ -3,6 +3,9 @@ package com.deathfrog.mctradepost.core.event.wishingwell;
 
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
+import com.deathfrog.mctradepost.api.wishingwell.RitualCancellationReason;
+import com.deathfrog.mctradepost.api.wishingwell.RitualHandlerRegistry;
+import com.deathfrog.mctradepost.core.event.wishingwell.ritual.RitualDefinition;
 import com.deathfrog.mctradepost.core.blocks.BlockMixedStone;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.entity.CoinEntity;
@@ -55,33 +58,17 @@ public class WishingWellHandler
     public static final Logger LOGGER = LogUtils.getLogger();
 
     private static final int MAX_WISHINGWELL_COOLDOWN = 100;
-    private static final int MAX_PENDING_ATTEMPTS = 6;
-    private static int wishingWellCooldown = MAX_WISHINGWELL_COOLDOWN;
 
     /**
-     * Handles level tick events for server-side wishing well structures. This method checks each registered wishing well location to
-     * ensure it is a valid structure. It identifies items within the well's vicinity, differentiating between coin items and companion
-     * items. If both types of items are present, it triggers an effect, removes the items, and updates the ritual state for the well.
+     * Scans loaded wells in the ticking server level every 100 game ticks. A pending ritual
+     * takes precedence over a fresh offering at the same well.
      * 
      * @param event The level tick event containing the level data.
      */
     @net.neoforged.bus.api.SubscribeEvent
     public static void onLevelTick(LevelTickEvent.Post event)
     {
-        if (event.getLevel().isClientSide())
-        {
-            return;
-        }
-
-        if (wishingWellCooldown > 0)
-        {
-            wishingWellCooldown--;
-            return;
-        }
-
-        ServerLevel level = (ServerLevel) event.getLevel();
-
-        if (level == null)
+        if (!(event.getLevel() instanceof ServerLevel level) || level.getGameTime() % MAX_WISHINGWELL_COOLDOWN != 0)
         {
             return;
         }
@@ -93,6 +80,10 @@ public class WishingWellHandler
         {
             for (IColony colony : colonyList)
             {
+                if (colony.getWorld() != level)
+                {
+                    continue;
+                }
                 for (IBuilding building : colony.getServerBuildingManager().getBuildings().values())
                 {
                     if (building instanceof BuildingMarketplace)
@@ -102,8 +93,6 @@ public class WishingWellHandler
                 }
             }
         }
-
-        wishingWellCooldown = MAX_WISHINGWELL_COOLDOWN;
     }
 
     /**
@@ -113,7 +102,9 @@ public class WishingWellHandler
      *
      * @param level       The server level containing the marketplace building.
      * @param marketplace The marketplace building containing the wishing wells.
+     * @throws IllegalStateException if Trade Post coins or well blocks are unavailable
      */
+    @SuppressWarnings("null")
     protected static void processMarketplaceRituals(@Nonnull ServerLevel level, @Nonnull BuildingMarketplace marketplace)
     {
         WellLocations data = marketplace.getRitualData();
@@ -129,14 +120,22 @@ public class WishingWellHandler
             throw new IllegalStateException("Trade Post Coin items not initialized. This should never happen. Please report.");
         }
 
-        for (BlockPos pos : wells)
+        for (BlockPos pos : new ArrayList<>(wells))
         {
             if (pos == null || BlockPos.ZERO.equals(pos))
             {
                 continue;
             }
-            if (!level.isLoaded(pos))
+
+            if (!level.isLoaded(pos.offset(-2, 0, -2)) || !level.isLoaded(pos.offset(1, 0, 1))
+                || !level.isLoaded(pos.offset(-2, 0, 1)) || !level.isLoaded(pos.offset(1, 0, -2)))
             {
+                continue;
+            }
+
+            if (!isWishingWellStructure(level, pos))
+            {
+                unregisterWell(marketplace, pos);
                 continue;
             }
 
@@ -185,7 +184,14 @@ public class WishingWellHandler
             {
                 Item companionType = companions.getFirst().getItem().getItem();
 
-                List<ItemEntity> sameTypeCompanions = companions.stream().filter(e -> e.getItem().getItem() == companionType).toList();
+                List<ItemEntity> sameTypeCompanions = new ArrayList<>();
+                for (ItemEntity companion : companions)
+                {
+                    if (companion.getItem().is(companionType))
+                    {
+                        sameTypeCompanions.add(companion);
+                    }
+                }
 
                 BlockPos center = pos.immutable();
 
@@ -194,7 +200,7 @@ public class WishingWellHandler
                     continue;
                 }
 
-                RitualState state = rituals.computeIfAbsent(center, k -> new RitualState());
+                RitualState state = new RitualState();
 
                 state.baseCoins = baseCoinItems;
                 state.goldCoins = goldCoinItems;
@@ -221,9 +227,17 @@ public class WishingWellHandler
 
                     case PENDING:
                         LOGGER.info("Wishing well ritual at {} is pending after attempt {}.", center, state.getPendingAttempts());
-                        MessageUtils.format("ritual.mctradepost.raid_summon.seeking")
-                            .sendTo(marketplace.getColony())
-                            .forAllPlayers();
+                        rituals.put(center, state);
+                        if (state.getPendingAttempts() >= state.attemptLimit)
+                        {
+                            cancelPending(level, marketplace, center, state, RitualCancellationReason.TIMED_OUT);
+                        }
+                        else if (isRaid(state.originalDefinition))
+                        {
+                            MessageUtils.format("ritual.mctradepost.raid_summon.seeking")
+                                .sendTo(marketplace.getColony())
+                                .forAllPlayers();
+                        }
                         marketplace.markDirty();
                         break;
 
@@ -248,10 +262,31 @@ public class WishingWellHandler
         RitualDefinitionHelper ritual = ritualId == null ? null : RitualManager.getRitual(ritualId);
         if (ritual == null)
         {
-            LOGGER.warn("Pending ritual {} at {} no longer has a definition; refunding its payment.", ritualId, pos);
-            refundEscrow(level, pos, state);
-            rituals.remove(pos);
-            marketplace.markDirty();
+            cancelPending(level, marketplace, pos, state, RitualCancellationReason.DEFINITION_REMOVED);
+            return;
+        }
+        if (state.originalDefinition == null)
+        {
+            // Older saves predate the registry and only supported pending raid summons.
+            if (!isRaid(ritual.getDefinition()))
+            {
+                cancelPending(level, marketplace, pos, state, RitualCancellationReason.DEFINITION_CHANGED);
+                return;
+            }
+            state.originalDefinition = ritual.getDefinition();
+        }
+        if (!state.originalDefinition.equals(ritual.getDefinition()))
+        {
+            cancelPending(level, marketplace, pos, state, RitualCancellationReason.DEFINITION_CHANGED);
+            return;
+        }
+        if (!isRaid(state.originalDefinition) && RitualHandlerRegistry.find(ritual.effect()).isEmpty())
+        {
+            cancelPending(level, marketplace, pos, state, RitualCancellationReason.EXECUTION_FAILED);
+            return;
+        }
+        if (level.getGameTime() < state.nextAttempt)
+        {
             return;
         }
 
@@ -264,24 +299,40 @@ public class WishingWellHandler
             rituals.remove(pos);
             return;
         }
-
-        if (result == RitualResult.PENDING && state.getPendingAttempts() < MAX_PENDING_ATTEMPTS)
+        if (result == RitualResult.PENDING && state.getPendingAttempts() < state.attemptLimit)
         {
+            state.nextAttempt = level.getGameTime() + state.intervalTicks;
             return;
         }
+        cancelPending(level, marketplace, pos, state, result == RitualResult.PENDING
+            ? RitualCancellationReason.TIMED_OUT : RitualCancellationReason.EXECUTION_FAILED);
+    }
 
-        LOGGER.warn("Pending ritual {} at {} ended with {} after {} attempts; refunding its payment.",
-            ritualId, pos, result, state.getPendingAttempts());
-        if (SummonRitualProcessor.RAIDER_TAG.equals(ritual.target()))
+    private static boolean isRaid(RitualDefinition definition)
+    {
+        return definition != null && RitualManager.RITUAL_EFFECT_SUMMON.equals(definition.effect())
+            && SummonRitualProcessor.RAIDER_TAG.equals(definition.target());
+    }
+
+    private static void cancelPending(@Nonnull ServerLevel level, BuildingMarketplace marketplace, BlockPos pos,
+        RitualState state, RitualCancellationReason reason)
+    {
+        marketplace.getRitualData().getActiveRituals().remove(pos);
+        LOGGER.warn("Refunding pending ritual {} at {} after {} attempts ({})", state.getPendingRitualId(),
+            pos, state.getPendingAttempts(), reason);
+        if (isRaid(state.originalDefinition))
         {
-            int finishedRaids = SummonRitualProcessor.finishActiveRaids(marketplace.getColony());
-            LOGGER.info("Marked {} active raid event(s) as done after raid summoning expired at {}.", finishedRaids, pos);
+            SummonRitualProcessor.finishActiveRaids(marketplace.getColony());
+            MessageUtils.format("ritual.mctradepost.raid_summon.not_found")
+                .sendTo(marketplace.getColony())
+                .forAllPlayers();
         }
-        MessageUtils.format("ritual.mctradepost.raid_summon.not_found")
-            .sendTo(marketplace.getColony())
-            .forAllPlayers();
+        else if (state.originalDefinition != null)
+        {
+            ExternalRituals.cancel(level, marketplace, pos, state, reason);
+        }
         refundEscrow(level, pos, state);
-        rituals.remove(pos);
+        marketplace.markDirty();
     }
 
     /**
@@ -312,12 +363,16 @@ public class WishingWellHandler
      * Registers a BlockPos as a valid wishing well location. This is used to identify wells in the world as they are used, so that the
      * wishing well handler can find them later when checking for active rituals.
      * 
+     * @param marketplace owning Marketplace
      * @param pos The BlockPos of the center of the wishing well structure.
      */
     public static void registerWell(BuildingMarketplace marketplace, BlockPos pos)
     {
         Set<BlockPos> wells = marketplace.getRitualData().getKnownWells();
-        wells.add(pos);
+        if (wells.add(pos))
+        {
+            marketplace.markDirty();
+        }
 
         ServerLevel level = (ServerLevel) marketplace.getColony().getWorld();
 
@@ -330,8 +385,10 @@ public class WishingWellHandler
     }
 
     /**
-     * Unregisters a BlockPos as a valid wishing well location, if it exists. This allows for removing wells that have been destroyed.
+     * Unregisters a destroyed well and refunds any pending ritual. If the colony has no server level,
+     * the well and its escrow remain registered for revalidation on the next loaded scan.
      * 
+     * @param marketplace owning Marketplace
      * @param pos The BlockPos of the center of the wishing well structure.
      */
     public static void unregisterWell(BuildingMarketplace marketplace, BlockPos pos)
@@ -340,7 +397,17 @@ public class WishingWellHandler
 
         if (wells.contains(pos))
         {
+            if (!(marketplace.getColony().getWorld() instanceof ServerLevel level))
+            {
+                return;
+            }
             wells.remove(pos);
+            RitualState state = marketplace.getRitualData().getActiveRituals().remove(pos);
+            if (state != null && state.isPending())
+            {
+                cancelPending(level, marketplace, pos, state, RitualCancellationReason.WELL_INVALIDATED);
+            }
+            marketplace.markDirty();
             LOGGER.info("Removed invalid wishing well at {}", pos);
         }
         else
@@ -443,14 +510,14 @@ public class WishingWellHandler
     }
 
     /**
-     * Triggers an effect based on the companion item thrown into the wishing well. If the companion item is rotten flesh, all zombies
-     * within a 16-block radius are removed, simulating a "zombie purge" ritual. If the item is an iron sword, a "raid suppression"
-     * ritual is logged. If the item is neither, an unknown ritual item message is logged.
+     * Matches the companion, checks payment, and dispatches the configured effect.
+     * Completed rituals consume the offering. Pending rituals reserve it in escrow.
      *
-     * @param level         the server level where the ritual is taking place
+     * @param marketplace   owning Marketplace
+     * @param state         available item entities
      * @param pos           the position of the wishing well
      * @param companionItem the item thrown into the wishing well alongside the coin
-     * @return true if the ritual was triggered, false otherwise
+     * @return outcome used to settle payment or continue waiting
      */
     private static RitualResult triggerRitual(@Nonnull BuildingMarketplace marketplace,
         RitualState state,
@@ -491,6 +558,7 @@ public class WishingWellHandler
                     return RitualResult.NEEDS_INGREDIENTS;
                 }
 
+                state.prepare(ritual.getDefinition());
                 RitualResult result = executeRitual(marketplace, level, pos, ritual, state);
 
                 if (result == RitualResult.COMPLETED)
@@ -506,6 +574,11 @@ public class WishingWellHandler
                     escrowedItems.addAll(takeItemsForType(state.goldCoins, ritual.getCoinAsItem(), ritual.requiredCoins()));
                     escrowedItems.addAll(takeItemsForType(state.diamondCoins, ritual.getCoinAsItem(), ritual.requiredCoins()));
                     state.beginPending(ritual.getId(), level.getGameTime(), escrowedItems);
+                    state.nextAttempt = level.getGameTime() + state.intervalTicks;
+                    state.companionItems = null;
+                    state.baseCoins = null;
+                    state.goldCoins = null;
+                    state.diamondCoins = null;
                 }
 
                 return result;
@@ -531,10 +604,7 @@ public class WishingWellHandler
             case RitualManager.RITUAL_EFFECT_RESURRECTION -> ResurrectionRitualProcessor.process(marketplace, pos, state);
             case RitualManager.RITUAL_EFFECT_SOWING -> SowingRitualProcessor.process(marketplace, pos, state);
             case RitualManager.RITUAL_EFFECT_UNDERSTANDING -> UnderstandingRitualProcessor.process(marketplace, pos, ritual, state);
-            default -> {
-                LOGGER.warn("Unknown ritual effect: {}", ritual.effect());
-                yield RitualResult.UNRECOGNIZED;
-            }
+            default -> ExternalRituals.execute(level, marketplace, pos, ritual.getId(), state);
         };
     }
 
@@ -574,7 +644,10 @@ public class WishingWellHandler
     {
         for (ItemStack stack : state.getEscrowedItems())
         {
-            if (stack == null) continue;
+            if (stack == null)
+            {
+                continue;
+            }
 
             ItemEntity refund = new ItemEntity(level, pos.getX() + 0.5D, pos.getY() + 1.0D, pos.getZ() + 0.5D, stack);
             level.addFreshEntity(refund);

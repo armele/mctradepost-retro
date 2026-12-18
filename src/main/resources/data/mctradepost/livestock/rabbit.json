@@ -1,0 +1,9 @@
+{
+  "entity": "minecraft:rabbit",
+  "summoning": {
+    "item": "minecraft:carrot",
+    "count": 16
+  },
+  "coin_cost": 3,
+  "exotic_level": 1
+}

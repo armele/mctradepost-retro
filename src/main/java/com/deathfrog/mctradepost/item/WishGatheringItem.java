@@ -2,7 +2,6 @@ package com.deathfrog.mctradepost.item;
 
 import javax.annotation.Nonnull;
 
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 
 import net.minecraft.core.BlockPos;
@@ -17,12 +16,14 @@ import net.neoforged.neoforge.items.wrapper.InvWrapper;
 
 public class WishGatheringItem extends AbstractPositionMarkerItem
 {
-    final protected PetTypes gatheredAnimalType;
-
-    public WishGatheringItem(@Nonnull Properties properties, PetTypes petType)
+    /**
+     * Creates a destination marker. The ritual definition selects the entities to gather.
+     *
+     * @param properties item properties
+     */
+    public WishGatheringItem(@Nonnull Properties properties)
     {
         super(properties);
-        this.gatheredAnimalType = petType;
     }
 
     /**

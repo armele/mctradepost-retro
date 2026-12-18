@@ -1,0 +1,9 @@
+{
+  "entity": "minecraft:sheep",
+  "summoning": {
+    "item": "minecraft:wheat",
+    "count": 16
+  },
+  "coin_cost": 2,
+  "exotic_level": 0
+}

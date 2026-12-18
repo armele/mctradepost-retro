@@ -68,7 +68,9 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.entity.EntityType;
+import com.deathfrog.mctradepost.core.livestock.LivestockManager;
+import com.deathfrog.mctradepost.core.livestock.TrainingOffer;
+import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -794,7 +796,7 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
 
     /**
-     * Decides whether to raise a pet or not.
+     * Attempts eligible pet and livestock offers, returning reserved items if acquisition fails.
      * 
      * @return the next AI state to transition to.
      */
@@ -825,33 +827,38 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
         int coinValue = MCTPConfig.tradeCoinValue.get();
 
-        List<PetTypes> activePetTypes = new ArrayList<PetTypes>();
         int husbandryResearch = (int) building.getColony().getResearchManager().getResearchEffects().getEffectStrength(MCTPResearchConstants.HUSBANDRY);  
         int exoticLevelResearched = (int) building.getColony().getResearchManager().getResearchEffects().getEffectStrength(MCTPResearchConstants.EXOTIC);  
 
-        // Make the list of animals to raise smart enough to be research-aware.
-        for (PetTypes type : PetTypes.values())
+        List<TrainingOffer> offers = TrainingOffer.pets();
+        if (husbandryResearch > 0)
         {
-            // Skip pets for whom research does not yet support their exotic level
-            if (type.getExoticLevel() > exoticLevelResearched) continue;
+            Level localLevel = worker.level();
 
-            if (type.isPet() == true || husbandryResearch > 0)
+            if (localLevel == null)
             {
-                activePetTypes.add(type);
+                setDelay(10);
+                return getState();
             }
+
+            offers.addAll(LivestockManager.offers(localLevel));
         }
 
-        for (PetTypes petType : activePetTypes)
+        for (TrainingOffer offer : offers)
         {
-            ItemStack trainingStack = petType.getTrainingItem();
+            if (offer.exoticLevel() > exoticLevelResearched || (long) offer.coinCost() * coinValue > Integer.MAX_VALUE)
+            {
+                continue;
+            }
 
+            ItemStack trainingStack = offer.trainingStack();
             int count = MCTPInventoryUtils.combinedInventoryCount(building, new ItemStorage(trainingStack));
             if (count < trainingStack.getCount())
             {
                 continue;
             }
             
-            int costNeeded = petType.getCoinCost() * coinValue;
+            int costNeeded = offer.coinCost() * coinValue;
             if (econ.getTotalBalance() < costNeeded)
             {
                 int complaints = job.tickNSF();
@@ -867,11 +874,11 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
             job.resetNSFCounter();
 
-            if (petType.isPet())
+            if (offer.pet())
             {
                 if (building.getPets().size() >= ((BuildingPetshop)building).maxPets())
                 {
-                    TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Colony {} animal trainer: No room for more pets at this time - skipping request for {}.", building.getColony().getID(), petType.getTypeName()));
+                    TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Colony {} animal trainer: No room for more pets at this time - skipping request for {}.", building.getColony().getID(), offer.entityType().getDescription().getString()));
 
                     continue;
                 }
@@ -879,13 +886,14 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
             try
             {
-                // Instantiate the pet
-                Animal pet = petType.getPetClass()
-                    .getConstructor(EntityType.class, Level.class)
-                    .newInstance(petType.getEntityType(), building.getColony().getWorld());
+                Level localLevel = worker.level();
 
-                TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER,
-                    () -> LOGGER.info("Raising a pet: {}", petType.getPetClass().getSimpleName()));
+                if (localLevel == null 
+                    || !(offer.entityType().create(localLevel) instanceof Animal pet)
+                    || offer.pet() != (pet instanceof ITradePostPet))
+                {
+                    continue;
+                }
 
                 Optional<BlockPos> spawnPos = PetHelper.findNearbyValidSpawn(pet, building.getPosition(), 3);
                 if (spawnPos.isEmpty())
@@ -895,32 +903,37 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
                     continue;
                 }
 
-                if (!MCTPInventoryUtils.combinedInventoryRemoval(building, new ItemStorage(trainingStack), trainingStack.getCount()))
-                {
-                    MCTradePostMod.LOGGER.warn("Unable to remove training items for {} after validating the available count in colony {}.",
-                        petType.getTypeName(), building.getColony().getID());
-                    continue;
-                }
-
                 BlockPos safeSpawnPos = spawnPos.get();
                 pet.setPos(safeSpawnPos.getX() + 0.5, safeSpawnPos.getY(), safeSpawnPos.getZ() + 0.5);
                 if (pet instanceof ITradePostPet tradePostPet)
                 {
                     tradePostPet.setTrainerBuilding(building);
                 }
-                if (!building.getColony().getWorld().addFreshEntity(pet))
-                {
-                    MCTradePostMod.LOGGER.warn("Unable to add trained animal {} to the world in colony {}.",
-                        petType.getTypeName(), building.getColony().getID());
-                    continue;
-                }
 
-                if (!econ.tryWithdraw(costNeeded, EconomicReductionReason.ANIMAL_ACQUISITION, Component.literal(petType.getTypeName())))
+                List<ReservedStack> reserved = new ArrayList<>();
+                boolean paid = false;
+                try
                 {
-                    pet.discard();
-                    MCTradePostMod.LOGGER.error("Animal {} was prepared after its validated treasury withdrawal unexpectedly failed in colony {}.",
-                        petType.getTypeName(), building.getColony().getID());
-                    continue;
+                    if (!reserveItems(trainingStack, reserved) || !worker.level().addFreshEntity(pet))
+                    {
+                        continue;
+                    }
+                    paid = econ.tryWithdraw(costNeeded, EconomicReductionReason.ANIMAL_ACQUISITION, offer.entityType().getDescription());
+                    if (!paid)
+                    {
+                        continue;
+                    }
+                }
+                finally
+                {
+                    if (!paid)
+                    {
+                        if (pet.isAddedToLevel())
+                        {
+                            pet.discard();
+                        }
+                        restoreItems(reserved);
+                    }
                 }
 
                 if (pet instanceof ITradePostPet tradePostPet)
@@ -938,13 +951,69 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
                     worker.getCitizenExperienceHandler().addExperience(1.0);
                 }
             }
-            catch (ReflectiveOperationException e)
+            catch (RuntimeException e)
             {
-                MCTradePostMod.LOGGER.error("Failed to instantiate pet of type: " + petType.name(), e);
+                MCTradePostMod.LOGGER.error("Failed to acquire animal {}", offer.entityType(), e);
             }
         }
 
         return DECIDE;
+    }
+
+    private record ReservedStack(IItemHandler source, int slot, ItemStack stack)
+    {
+    }
+
+    private boolean reserveItems(ItemStack required, List<ReservedStack> reserved)
+    {
+        List<IItemHandler> inventories = new ArrayList<>();
+        inventories.add(building.getItemHandlerCap());
+        for (ICitizenData citizen : building.getAllAssignedCitizen())
+        {
+            inventories.add(citizen.getInventory());
+        }
+
+        int remaining = required.getCount();
+        ItemStorage match = new ItemStorage(required);
+        for (IItemHandler inventory : inventories)
+        {
+            for (int slot = 0; slot < inventory.getSlots(); slot++)
+            {
+                ItemStack stack = inventory.getStackInSlot(slot);
+                if (stack.isEmpty() || !match.equals(new ItemStorage(stack)))
+                {
+                    continue;
+                }
+                ItemStack taken = inventory.extractItem(slot, Math.min(remaining, stack.getCount()), false);
+                if (!taken.isEmpty())
+                {
+                    reserved.add(new ReservedStack(inventory, slot, taken));
+                    remaining -= taken.getCount();
+                    if (remaining == 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("null")
+    private void restoreItems(List<ReservedStack> reserved)
+    {
+        for (ReservedStack entry : reserved)
+        {
+            ItemStack remainder = entry.source().insertItem(entry.slot(), entry.stack(), false);
+            if (!remainder.isEmpty())
+            {
+                remainder = ItemHandlerHelper.insertItemStacked(entry.source(), remainder, false);
+                if (!remainder.isEmpty())
+                {
+                    worker.spawnAtLocation(remainder);
+                }
+            }
+        }
     }
 
     /**

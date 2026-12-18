@@ -1,0 +1,9 @@
+{
+  "entity": "minecraft:bee",
+  "summoning": {
+    "item": "minecraft:dandelion",
+    "count": 16
+  },
+  "coin_cost": 3,
+  "exotic_level": 1
+}

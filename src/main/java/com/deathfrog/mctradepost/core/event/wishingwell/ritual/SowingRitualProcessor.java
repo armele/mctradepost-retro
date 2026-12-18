@@ -83,7 +83,7 @@ public final class SowingRitualProcessor
             }
         }
         SowingWishRecord binding = wishEntity == null ? null : WishSowingItem.binding(wishEntity.getItem());
-        UUID thrower = wishEntity != null && wishEntity.getOwner() != null ? wishEntity.getOwner().getUUID() : null;
+        UUID thrower = state.offeringPlayerId;
         UUID notificationPlayer = thrower != null ? thrower : binding == null ? null : binding.bindingPlayer();
 
         if (binding == null)

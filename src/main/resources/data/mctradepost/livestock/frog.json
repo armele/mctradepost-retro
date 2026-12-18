@@ -1,0 +1,9 @@
+{
+  "entity": "minecraft:frog",
+  "summoning": {
+    "item": "minecraft:slime_ball",
+    "count": 16
+  },
+  "coin_cost": 4,
+  "exotic_level": 2
+}
