@@ -2,10 +2,20 @@ package com.deathfrog.mctradepost.core.blocks;
 
 import javax.annotation.Nonnull;
 
+import com.deathfrog.mctradepost.api.entity.pets.IHerdingPet;
+import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
+import com.deathfrog.mctradepost.api.entity.pets.PetData;
+import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.ScavengeResourceGoal;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.VegetationForageRange;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.VegetationScavengeProfile;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
+import com.deathfrog.mctradepost.api.util.TraceUtils;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
@@ -152,5 +162,31 @@ public class BlockFeeder extends AbstractBlockPetWorkingLocation
     public VoxelShape getShape(@Nonnull BlockState state, @Nonnull BlockGetter level, @Nonnull BlockPos pos, @Nonnull CollisionContext context) {
         VoxelShape SHAPE = Block.box(0, 2, 2, 14, 14, 16);
         return SHAPE;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public PetRoles getPetRole()
+    {
+        return PetRoles.SCAVENGE_VEGETATION;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public <P extends Animal & ITradePostPet & IHerdingPet> void assignWorkingGoals(@Nonnull P pet, @Nonnull GoalSelector goalSelector, @Nonnull BlockPos workLocation)
+    {
+        final boolean hanging = pet.level().getBlockState(workLocation).getValue(HANGING);
+        TraceUtils.dynamicTrace(TraceUtils.TRACE_PETSCAVENGEGOALS, () -> LOGGER.info("Assigning scavenge_vegetation goals for pet {} (hanging: {}):", pet.getUUID(), hanging));
+
+        goalSelector.addGoal(PetData.JOB_GOAL_PRIORITY, new ScavengeResourceGoal<>(
+            pet,
+            hanging
+                ? new VegetationScavengeProfile<>()
+                : new VegetationScavengeProfile<>(VegetationForageRange.GROUND_FEEDER_MAX_VERTICAL_OFFSET, 2, 140),
+            VegetationForageRange.HORIZONTAL_RADIUS,
+            hanging ? 0.08f : 0.12f, // Chance per try; there are 10 tries per cooldown cycle.
+            pet.getPetData().getTrainerBuilding(),
+            160             // cooldown
+        ));
     }
 }

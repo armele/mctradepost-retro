@@ -15,20 +15,12 @@ import org.slf4j.Logger;
 import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.entity.pets.goals.EatFromInventoryHealGoal;
-import com.deathfrog.mctradepost.api.entity.pets.goals.HaulInventoryToWarehouseGoal;
-import com.deathfrog.mctradepost.api.entity.pets.goals.HerdGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.OpenGateOrDoorGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.PetDefensiveAttackGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.PetHurtByTargetGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.ReturnToTrainerAtNightGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.UnloadInventoryToWorkLocationGoal;
 import com.deathfrog.mctradepost.api.entity.pets.goals.WalkToWorkPositionGoal;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.MushroomScavengeProfile;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.ScavengeResourceGoal;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.VegetationScavengeProfile;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.VegetationForageRange;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.DredgerForageRange;
-import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.WaterScavengeProfile;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.BuildingUtil;
 import com.deathfrog.mctradepost.api.util.EconomicReductionReason;
@@ -37,11 +29,7 @@ import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.api.util.PetAnimalManagerUtil;
 import com.deathfrog.mctradepost.api.util.PetRegistryUtil;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
-import com.deathfrog.mctradepost.core.blocks.BlockDredger;
-import com.deathfrog.mctradepost.core.blocks.BlockFeeder;
-import com.deathfrog.mctradepost.core.blocks.BlockHauler;
-import com.deathfrog.mctradepost.core.blocks.BlockScavenge;
-import com.deathfrog.mctradepost.core.blocks.BlockTrough;
+import com.deathfrog.mctradepost.core.blocks.AbstractBlockPetWorkingLocation;
 import com.deathfrog.mctradepost.core.colony.buildings.modules.BuildingEconModule;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingMarketplace;
 import com.deathfrog.mctradepost.core.colony.buildings.workerbuildings.BuildingPetshop;
@@ -88,8 +76,6 @@ import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.AABB;
@@ -563,96 +549,21 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     }
 
     /**
-     * Assigns a goal to the pet based on the work location, if the work location is valid.
-     *
-     * If the work location is a herd, assigns a {@link HerdGoal HerdGoal}.
-     * If the work location is a scavenge for land, water, or vegetation, assigns a {@link ScavengeResourceGoal ScavengeResourceGoal}.
-     *
-     * @see HerdGoal
-     * @see ScavengeResourceGoal
+     * Adds the assigned block's working goals after the basic goals on each server-side rebuild.
+     * Unassigned pets and positions without a working block receive no working goals.
      */
     public void assignGoalFromWorkLocation()
     {
-        P localAnimal = this.getAnimal();
-
-        if (localAnimal == null)
+        final P pet = getAnimal();
+        final BlockPos workPos = getWorkLocation();
+        if (pet == null || pet.level().isClientSide || workPos == null || BlockPos.ZERO.equals(workPos))
         {
             return;
         }
 
-        PetRoles role = this.roleFromWorkLocation(localAnimal.level());
-
-        if (role == null)
+        if (pet.level().getBlockState(workPos).getBlock() instanceof AbstractBlockPetWorkingLocation block && pet.goalSelector != null)
         {
-            return;
-        }
-
-        switch (role)
-        {
-            case HERDING:
-                TraceUtils.dynamicTrace(TRACE_PETHERDGOALS, () -> LOGGER.info("Assigning herding goals for pet {}:", this.animal.getUUID()));
-                localAnimal.goalSelector.addGoal(JOB_GOAL_PRIORITY, new HerdGoal<P>(localAnimal));
-                break;
-
-            case SCAVENGE_LAND:
-                TraceUtils.dynamicTrace(TRACE_PETSCAVENGEGOALS, () -> LOGGER.info("Assigning scavenge_land goals for pet {}:", this.animal.getUUID()));
-                localAnimal.goalSelector.addGoal(JOB_GOAL_PRIORITY, new ScavengeResourceGoal<>(
-                    localAnimal,
-                    new MushroomScavengeProfile<>(),
-                    16,
-                    0.11f,          // Chance per try; there are 10 tries per cooldown cycle.
-                    this.getTrainerBuilding(),
-                    1000
-                ));
-                break;
-
-            case SCAVENGE_WATER:
-                TraceUtils.dynamicTrace(TRACE_PETSCAVENGEGOALS, () -> LOGGER.info("Assigning scavenge_water goals for pet {}:", this.animal.getUUID()));
-                localAnimal.goalSelector.addGoal(JOB_GOAL_PRIORITY, new ScavengeResourceGoal<>(
-                    localAnimal, 
-                    new WaterScavengeProfile<>(),
-                    DredgerForageRange.HORIZONTAL_RADIUS,
-                    0.08f,          // Chance per try; there are 10 tries per cooldown cycle.
-                    this.getTrainerBuilding(),
-                    200            // cooldown (10 seconds)
-                ));
-                break;
-
-            case SCAVENGE_VEGETATION:
-                boolean hanging = false;
-                BlockPos localWorkPos = this.getWorkLocation();
-                if (localWorkPos != null)
-                {
-                    BlockState state = localAnimal.level().getBlockState(localWorkPos);
-                    if (state.getBlock() instanceof BlockFeeder && state.hasProperty(BlockFeeder.HANGING)) 
-                    {
-                        hanging = state.getValue(BlockFeeder.HANGING);
-                    }
-                }
-                
-                final boolean localHanging = hanging;
-                TraceUtils.dynamicTrace(TRACE_PETSCAVENGEGOALS, () -> LOGGER.info("Assigning scavenge_vegetation goals for pet {} (hanging: {}):", this.animal.getUUID(), localHanging));
-
-                localAnimal.goalSelector.addGoal(JOB_GOAL_PRIORITY, new ScavengeResourceGoal<>(
-                    localAnimal, 
-                    localHanging
-                        ? new VegetationScavengeProfile<>()
-                        : new VegetationScavengeProfile<>(VegetationForageRange.GROUND_FEEDER_MAX_VERTICAL_OFFSET, 2, 140),
-                    VegetationForageRange.HORIZONTAL_RADIUS,
-                    localHanging ? 0.08f : 0.12f, // Chance per try; there are 10 tries per cooldown cycle.
-                    this.getTrainerBuilding(),
-                    160             // cooldown
-                ));
-                break;
-
-            case HAULING:
-                TraceUtils.dynamicTrace(TRACE_PETOTHERGOALS, () -> LOGGER.info("Assigning hauling goals for pet {}:", this.animal.getUUID()));
-                localAnimal.goalSelector.addGoal(JOB_GOAL_PRIORITY, new HaulInventoryToWarehouseGoal<>(localAnimal));
-                break;
-
-            case NONE:
-            default:
-                break;
+            block.assignWorkingGoals(pet, pet.goalSelector, workPos);
         }
     }
 
@@ -877,39 +788,12 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
      *
      * @param level the level that the block position is in
      * @param pos   the block position to retrieve the role for
-     * @return the PetRoles value associated with the block at the given position, or null if the block is not a valid work location
+     * @return the working block's role, or {@link PetRoles#NONE} for other blocks
      */
-    public static PetRoles roleFromPosition(Level level, @Nonnull BlockPos pos) 
+    public static PetRoles roleFromPosition(Level level, @Nonnull BlockPos pos)
     {
-        BlockState state = level.getBlockState(pos);
-        Block block = state.getBlock();
-
-        if (block instanceof BlockTrough)
-        {
-            return PetRoles.HERDING;
-        }
-
-        if (block instanceof BlockScavenge)
-        {
-            return PetRoles.SCAVENGE_LAND;
-        }
-
-        if (block instanceof BlockDredger)
-        {
-            return PetRoles.SCAVENGE_WATER;
-        }
-
-        if (block instanceof BlockFeeder)
-        {
-            return PetRoles.SCAVENGE_VEGETATION;
-        }
-
-        if (block instanceof BlockHauler)
-        {
-            return PetRoles.HAULING;
-        }
-
-        return PetRoles.NONE;
+        return level.getBlockState(pos).getBlock() instanceof AbstractBlockPetWorkingLocation block
+            ? block.getPetRole() : PetRoles.NONE;
     }
 
     /**

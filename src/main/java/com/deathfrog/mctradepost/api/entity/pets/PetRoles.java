@@ -7,5 +7,6 @@ public enum PetRoles
     SCAVENGE_LAND,
     SCAVENGE_WATER,
     SCAVENGE_VEGETATION,
-    HAULING
+    HAULING,
+    EXTERNAL
 }

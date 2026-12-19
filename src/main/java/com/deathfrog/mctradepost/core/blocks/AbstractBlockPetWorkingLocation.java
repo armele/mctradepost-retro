@@ -8,6 +8,10 @@ import javax.annotation.Nullable;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 
+import com.deathfrog.mctradepost.api.entity.pets.IHerdingPet;
+import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
+import com.deathfrog.mctradepost.api.entity.pets.PetData;
+import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
 import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.tileentities.MCTradePostTileEntities;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
@@ -20,6 +24,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
@@ -45,7 +51,14 @@ import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.entity.player.Player;
 
-public class AbstractBlockPetWorkingLocation extends Block implements EntityBlock
+/**
+ * Pet Shop working location with a shared inventory and Animal Trainer servicing.
+ * Add-ons must call {@code event.modify(MCTradePostTileEntities.PET_WORK_LOCATION.get(), myBlock.get())}
+ * during NeoForge's {@link net.neoforged.neoforge.event.BlockEntityTypeAddBlocksEvent} on the mod bus.
+ * This makes the block valid for the inherited block entity before inventory capability registration.
+ * See {@code api/entity/pets/PetHowTo.md} for an example.
+ */
+public abstract class AbstractBlockPetWorkingLocation extends Block implements EntityBlock
 {
     public static final Logger LOGGER = LogUtils.getLogger();
 
@@ -76,6 +89,29 @@ public class AbstractBlockPetWorkingLocation extends Block implements EntityBloc
     {
         return new PetWorkingBlockEntity(pos, state);
     }
+
+    /**
+     * Identifies the role used by diagnostics and role-specific built-in behaviors.
+     *
+     * @return {@link PetRoles#EXTERNAL} by default for add-on blocks
+     */
+    public PetRoles getPetRole()
+    {
+        return PetRoles.EXTERNAL;
+    }
+
+    /**
+     * Adds the complete set of working goals on each server-side goal rebuild.
+     * Create fresh goals with explicit priorities and preserve the existing basic goals.
+     * Keep per-pet state off the shared block instance. Goals should check the assigned
+     * block before starting and while running, since a block can be replaced in place.
+     *
+     * @param <P> managed animal type satisfying the {@link PetData} contract
+     * @param pet animal assigned to this location
+     * @param goalSelector ordinary goal selector for this pet
+     * @param workLocation assigned position in the pet's level
+     */
+    public abstract <P extends Animal & ITradePostPet & IHerdingPet> void assignWorkingGoals(@Nonnull P pet, @Nonnull GoalSelector goalSelector, @Nonnull BlockPos workLocation);
 
     @NotNull
     public static AbstractBlockPetWorkingLocation[] getPetWorkBlocks()

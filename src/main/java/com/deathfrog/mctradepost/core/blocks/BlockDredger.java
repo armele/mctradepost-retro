@@ -2,10 +2,22 @@ package com.deathfrog.mctradepost.core.blocks;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+
+import com.deathfrog.mctradepost.api.entity.pets.IHerdingPet;
+import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
+import com.deathfrog.mctradepost.api.entity.pets.PetData;
+import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.DredgerForageRange;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.ScavengeResourceGoal;
+import com.deathfrog.mctradepost.api.entity.pets.goals.scavenge.WaterScavengeProfile;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
+import com.deathfrog.mctradepost.api.util.TraceUtils;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.entity.ai.goal.GoalSelector;
+import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
@@ -123,5 +135,27 @@ public class BlockDredger extends AbstractBlockPetWorkingLocation implements Sim
     {
         VoxelShape SHAPE = Block.box(0, 2, 2, 14, 16, 16);
         return SHAPE;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public PetRoles getPetRole()
+    {
+        return PetRoles.SCAVENGE_WATER;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public <P extends Animal & ITradePostPet & IHerdingPet> void assignWorkingGoals(@Nonnull P pet, @Nonnull GoalSelector goalSelector, @Nonnull BlockPos workLocation)
+    {
+        TraceUtils.dynamicTrace(TraceUtils.TRACE_PETSCAVENGEGOALS, () -> LOGGER.info("Assigning scavenge_water goals for pet {}:", pet.getUUID()));
+        goalSelector.addGoal(PetData.JOB_GOAL_PRIORITY, new ScavengeResourceGoal<>(
+            pet,
+            new WaterScavengeProfile<>(),
+            DredgerForageRange.HORIZONTAL_RADIUS,
+            0.08f,          // Chance per try; there are 10 tries per cooldown cycle.
+            pet.getPetData().getTrainerBuilding(),
+            200            // cooldown (10 seconds)
+        ));
     }
 }
