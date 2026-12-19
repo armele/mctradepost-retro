@@ -23,6 +23,7 @@ public class TraceUtils {
     public static final String TRACE_STATION =          "station";
     public static final String TRACE_GUESTSERVICES =    "guestservices";
     public static final String TRACE_ANIMALTRAINER =    "animaltrainer";
+    public static final String TRACE_PETASSIGNMENT =    "petassignment";
     public static final String TRACE_PETACTIVEGOAL =    "petactivegoal";
     public static final String TRACE_PETSCAVENGEGOALS = "petscavengegoals";
     public static final String TRACE_PETOTHERGOALS =    "petothergoals";
@@ -36,6 +37,12 @@ public class TraceUtils {
 
     // Static setting to control whether we should execute the logging
     private static final Map<String, Boolean> TRACE_MAP = new HashMap<>();
+
+    static
+    {
+        // A dedicated server's trace command cannot toggle the remote client's JVM.
+        TRACE_MAP.put(TRACE_PETASSIGNMENT, Boolean.getBoolean("mctradepost.trace.petassignment"));
+    }
 
     public static final Logger LOGGER = LogUtils.getLogger();
 
@@ -104,6 +111,7 @@ public class TraceUtils {
         keys.add(TRACE_STATION);
         keys.add(TRACE_GUESTSERVICES);
         keys.add(TRACE_ANIMALTRAINER);
+        keys.add(TRACE_PETASSIGNMENT);
         keys.add(TRACE_PETACTIVEGOAL);
         keys.add(TRACE_PETSCAVENGEGOALS);
         keys.add(TRACE_PETOTHERGOALS);

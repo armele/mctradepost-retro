@@ -36,6 +36,12 @@ Based on the base animal being subclassed, evaluate what environmental adjustmen
 
 Check the preview and research gate in the training tab. Train one pet, verify payment and item consumption, then assign it to a built-in and an add-on block. Restart the world and check its identity, inventory and assignment, including assignment while unloaded. Check an older save with built-in pets as well.
 
+### Optional assignment portraits
+
+The assignment screen creates an unspawned preview from your registered entity type when the client cannot see a live pet. The default appearance requires no extra registration.
+
+Override `ITradePostPet.writePortraitData(CompoundTag)` to write small visual fields such as a coat ID into the supplied appearance compound on the server. Override `readPortraitData(CompoundTag)` to apply them to the client preview. See `PetCat` for registry keys and `PetPanda` for multiple attributes. Keep both methods safe to load on dedicated servers. Ignore unknown or missing values, and never load full entity NBT, spawn the preview, or register it with the colony.
+
 ## Add-on pet working blocks
 
 Extend `com.deathfrog.mctradepost.core.blocks.AbstractBlockPetWorkingLocation` and register your block and block item in your own mod. Keep the inherited `newBlockEntity` and ticker. Trade Post supplies the inventory, menu, colony registration and Animal Trainer servicing.

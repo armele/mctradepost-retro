@@ -22,6 +22,7 @@ import com.minecolonies.core.entity.pathfinding.navigation.MinecoloniesAdvancedP
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -75,6 +76,24 @@ public class PetParrot extends Parrot implements ITradePostPet, IHerdingPet, IMa
 
         petData = new PetData<>(this);
         registerGoals();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void writePortraitData(final CompoundTag appearance)
+    {
+        appearance.putInt(PetPortrait.VARIANT, getVariant().getId());
+    }
+
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
+    @Override
+    public void readPortraitData(final CompoundTag appearance)
+    {
+        if (appearance.contains(PetPortrait.VARIANT, Tag.TAG_INT))
+        {
+            setVariant(Parrot.Variant.byId(appearance.getInt(PetPortrait.VARIANT)));
+        }
     }
 
     @Override

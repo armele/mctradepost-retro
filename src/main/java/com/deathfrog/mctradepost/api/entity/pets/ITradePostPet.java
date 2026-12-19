@@ -7,6 +7,7 @@ import javax.annotation.Nonnull;
 import com.deathfrog.mctradepost.api.entity.pets.navigation.IPetNavResult;
 import com.minecolonies.api.colony.buildings.IBuilding;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Animal;
@@ -37,6 +38,26 @@ public interface ITradePostPet
     public IPetNavResult moveToEntity(@Nonnull Entity targetEntity, double speed);
 
     public float getLuck();
+
+    /**
+     * Writes optional visual attributes for an assignment portrait on the server.
+     * Keep the data small and omit identity, inventory and behavior. The default writes nothing.
+     *
+     * @param appearance empty compound reserved for this pet's appearance
+     */
+    default void writePortraitData(final CompoundTag appearance)
+    {
+    }
+
+    /**
+     * Restores visual attributes on an unspawned client preview. Ignore missing or unknown
+     * values and avoid world or registration changes. The default keeps the factory appearance.
+     *
+     * @param appearance detached appearance data from the server or an older save
+     */
+    default void readPortraitData(final CompoundTag appearance)
+    {
+    }
 
     default String petInfo()
     {

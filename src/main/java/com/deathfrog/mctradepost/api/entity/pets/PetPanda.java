@@ -27,6 +27,7 @@ import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -99,6 +100,26 @@ public class PetPanda extends Panda implements ITradePostPet, IHerdingPet, IMana
         super.setAttributes();
         this.getAttribute(Attributes.MOVEMENT_SPEED)
             .setBaseValue(this.isLazy() ? LAZY_MOVEMENT_SPEED : MOVEMENT_SPEED);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void writePortraitData(final CompoundTag appearance)
+    {
+        appearance.putInt(PetPortrait.VARIANT, getMainGene().getId());
+        appearance.putInt(PetPortrait.HIDDEN, getHiddenGene().getId());
+    }
+
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
+    @Override
+    public void readPortraitData(final CompoundTag appearance)
+    {
+        if (appearance.contains(PetPortrait.VARIANT, Tag.TAG_INT) && appearance.contains(PetPortrait.HIDDEN, Tag.TAG_INT))
+        {
+            setMainGene(Panda.Gene.byId(appearance.getInt(PetPortrait.VARIANT)));
+            setHiddenGene(Panda.Gene.byId(appearance.getInt(PetPortrait.HIDDEN)));
+        }
     }
 
     @Override

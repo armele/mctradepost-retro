@@ -22,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 
 /**
  * JEI category that displays possible pet foraging outcomes.
@@ -80,6 +81,13 @@ public class PetForagingCategory implements IRecipeCategory<PetForagingJeiEntry>
         return HEIGHT;
     }
 
+    /**
+     * Displays the actual source block while using the kelp item for both kelp segments in JEI searches.
+     *
+     * @param builder layout receiving the foraging slots
+     * @param recipe source and possible rewards to display
+     * @param focuses current JEI search focuses
+     */
     @SuppressWarnings("null")
     @Override
     public void setRecipe(@Nonnull final IRecipeLayoutBuilder builder, @Nonnull final PetForagingJeiEntry recipe, @Nonnull final IFocusGroup focuses)
@@ -91,7 +99,7 @@ public class PetForagingCategory implements IRecipeCategory<PetForagingJeiEntry>
         final Block sourceBlock = BuiltInRegistries.BLOCK.get(recipe.sourceBlock());
         builder.addSlot(RecipeIngredientRole.INPUT, 28, 18)
             .setSlotName("source")
-            .addItemStack(new ItemStack(sourceBlock))
+            .addItemStack(new ItemStack(sourceBlock == Blocks.KELP_PLANT ? Blocks.KELP : sourceBlock))
             .setCustomRenderer(
                 VanillaTypes.ITEM_STACK,
                 new BlockStateIngredientRenderer(sourceBlock, recipe.sourceBlock()))

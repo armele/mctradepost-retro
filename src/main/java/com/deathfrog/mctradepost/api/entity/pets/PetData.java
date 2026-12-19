@@ -114,6 +114,8 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     public static final String STATS_PETS_RETIRED = "pets_retired";
     public static final String STATS_PETS_RANAWAY = "pets_ranaway";
     public static final String STATS_PETS_SAVED = "pets_saved";
+    private static final String STATS_PETS_DIED_BY_CAUSE = "pets_died_by_cause";
+    private static final String STATS_PETS_SAVED_BY_CAUSE = "pets_saved_by_cause";
 
     public int logCooldown = 0;
     private int stallTicks = 0;
@@ -145,6 +147,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     private ResourceKey<Level> dimension = null;
     private final ItemStackHandler inventory = new ItemStackHandler(BASE_INVENTORY_SIZE);
     private PetDefinition petType;
+    private PetPortrait portrait;
     
     private Component originalName = null;
     private String lastActiveGoal = null;
@@ -152,6 +155,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     protected boolean goalsInitialized = false;
     protected boolean goalResetInProgress = false;
     protected boolean rescueFromDeathInProgress = false;
+    private String pendingDeathCause = PetDamageCause.UNKNOWN;
 
     /**
      * Initializes live pet data using the exact registered entity type.
@@ -205,6 +209,18 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
             return animal == null ? EMPTY_STRING : animal.getType().getDescription().getString();
         }
         return PetTypeRegistry.displayName(petType);
+    }
+
+    /** @return registered pet definition, or null for an unknown type */
+    public PetDefinition getPetDefinition()
+    {
+        return petType;
+    }
+
+    /** @return display snapshot for a view record, or null on live animals */
+    public PetPortrait getPortrait()
+    {
+        return portrait;
     }
 
     public Component getOriginalName()
@@ -286,6 +302,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
         if (animal == null)
         {
             petType = PetTypeRegistry.resolve(compound.getString(TAG_ANIMAL_TYPE));
+            portrait = new PetPortrait(compound);
         }
         entityId = compound.getInt(TAG_ENTITY_ID);
         UUID uuid = compound.hasUUID(TAG_UUID) ? compound.getUUID(TAG_UUID) : null;
@@ -1227,7 +1244,8 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
 
     /**
      * Called when the pet is removed from the game for any reason.
-     * Tracks a statistic based on the reason for removal.
+     * Records confirmed deaths using the cause captured before rescue was attempted.
+     * Retirement and dimension changes have separate statistics.
      *
      * @param reason the reason the pet was removed
      */
@@ -1238,7 +1256,12 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
         switch(reason) {
             case KILLED ->
             {
-                StatsUtil.trackStatByName(getTrainerBuilding(), STATS_PETS_DIED, this.getAnimalType(), 1);
+                if (animal != null && !animal.level().isClientSide && !animal.isRemoved())
+                {
+                    StatsUtil.trackStatByName(getTrainerBuilding(), STATS_PETS_DIED_BY_CAUSE,
+                        PetDamageCause.description(getAnimalType(), pendingDeathCause, false), 1);
+                    pendingDeathCause = PetDamageCause.UNKNOWN;
+                }
             }
             case UNLOADED_TO_CHUNK, UNLOADED_WITH_PLAYER ->
             {
@@ -1575,6 +1598,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
 
     /**
      * Called from the pet entity's death hook before vanilla death cleanup runs.
+     * Captures the lethal cause on the server for removal or a successful rescue.
      * Returning true means the death was handled and vanilla should not continue.
      *
      * @param source the damage source that would have killed the pet
@@ -1589,6 +1613,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
             return false;
         }
 
+        pendingDeathCause = PetDamageCause.resolve(source);
         if (!(getTrainerBuilding() instanceof BuildingPetshop petshop))
         {
             return false;
@@ -1675,7 +1700,9 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
                 petshop.rememberPetData(localAnimal);
                 petshop.markPetsDirty();
             }
-            StatsUtil.trackStat(petshop, STATS_PETS_SAVED, 1);
+            StatsUtil.trackStatByName(petshop, STATS_PETS_SAVED_BY_CAUSE,
+                PetDamageCause.description(getAnimalType(), pendingDeathCause, true), 1);
+            pendingDeathCause = PetDamageCause.UNKNOWN;
 
             localAnimal.resetGoals();
 

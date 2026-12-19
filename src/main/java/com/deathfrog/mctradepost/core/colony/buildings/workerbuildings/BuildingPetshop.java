@@ -15,6 +15,7 @@ import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.api.colony.buildings.jobs.MCTPModJobs;
 import com.deathfrog.mctradepost.api.entity.pets.PetData;
+import com.deathfrog.mctradepost.api.entity.pets.PetPortrait;
 import com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry;
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.util.PetRegistryUtil;
@@ -141,7 +142,7 @@ public class BuildingPetshop extends AbstractBuilding
     }
 
     /**
-     * Remembers the pet data for the given pet and returns a serialized copy of it.
+     * Caches the pet and its display snapshot and returns a detached serialized copy.
      * @param pet The pet to remember the data for.
      * @return A serialized copy of the pet data, or null if the pet does not have any data.
      */
@@ -156,6 +157,12 @@ public class BuildingPetshop extends AbstractBuilding
         @SuppressWarnings("rawtypes")
         final PetData petBase = (PetData) pet.getPetData();
         petBase.toNBT(petTag);
+        if (pet instanceof Animal animal)
+        {
+            PetPortrait.capture(petTag, animal);
+            TraceUtils.dynamicTrace(TraceUtils.TRACE_PETASSIGNMENT, () ->
+                LOGGER.info("Pet {} resolved on server as {} at {}", animal.getUUID(), animal.getId(), animal.blockPosition()));
+        }
         rememberPetData(petTag);
         return petTag;
     }
@@ -319,6 +326,10 @@ public class BuildingPetshop extends AbstractBuilding
             {
                 final CompoundTag petTag = petDataByUuid.get(uuid).copy();
                 petTag.putInt("entityId", -1);
+                final BlockPos position = animalData.getLastPosition();
+                PetPortrait.rememberPosition(petTag, position);
+                TraceUtils.dynamicTrace(TraceUtils.TRACE_PETASSIGNMENT, () ->
+                    LOGGER.info("Pet {} using cached data, manager position {}", uuid, position));
                 petTags.put(uuid, petTag);
             }
         }

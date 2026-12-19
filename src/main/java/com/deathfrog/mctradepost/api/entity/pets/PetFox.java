@@ -27,6 +27,7 @@ import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -78,6 +79,24 @@ public class PetFox extends Fox implements ITradePostPet, IHerdingPet, IManagedA
         super(entityType, level);
         petData = new PetData<>(this);
         registerGoals();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void writePortraitData(final CompoundTag appearance)
+    {
+        appearance.putInt(PetPortrait.VARIANT, getVariant().getId());
+    }
+
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
+    @Override
+    public void readPortraitData(final CompoundTag appearance)
+    {
+        if (appearance.contains(PetPortrait.VARIANT, Tag.TAG_INT))
+        {
+            setVariant(Fox.Type.byId(appearance.getInt(PetPortrait.VARIANT)));
+        }
     }
 
     @Override

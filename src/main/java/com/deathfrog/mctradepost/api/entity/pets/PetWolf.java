@@ -24,12 +24,14 @@ import com.minecolonies.api.util.constant.NbtTagConstants;
 import com.mojang.logging.LogUtils;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
@@ -71,6 +73,27 @@ public class PetWolf extends Wolf implements ITradePostPet, IHerdingPet, IManage
         super(entityType, level);
         petData = new PetData<>(this);
         registerGoals();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void writePortraitData(final CompoundTag appearance)
+    {
+        getVariant().unwrapKey().ifPresent(key -> appearance.putString(PetPortrait.VARIANT, key.location().toString() + ""));
+    }
+
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
+    @Override
+    public void readPortraitData(final CompoundTag appearance)
+    {
+        final ResourceLocation key = ResourceLocation.tryParse(appearance.getString(PetPortrait.VARIANT));
+        if (key != null)
+        {
+            level().registryAccess().registryOrThrow(Registries.WOLF_VARIANT)
+                .getHolder(ResourceKey.create(Registries.WOLF_VARIANT, key))
+                .ifPresent(this::setVariant);
+        }
     }
 
     @Override

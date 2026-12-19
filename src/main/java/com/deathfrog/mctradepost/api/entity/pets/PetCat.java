@@ -31,6 +31,7 @@ import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
@@ -76,6 +77,27 @@ public class PetCat extends Cat implements ITradePostPet, IHerdingPet, IManagedA
             .getRandom(this.random)
             .ifPresent(this::setVariant);
         registerGoals();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void writePortraitData(final CompoundTag appearance)
+    {
+        getVariant().unwrapKey().ifPresent(key -> appearance.putString(PetPortrait.VARIANT, key.location().toString() + ""));
+    }
+
+    /** {@inheritDoc} */
+    @SuppressWarnings("null")
+    @Override
+    public void readPortraitData(final CompoundTag appearance)
+    {
+        final ResourceLocation key = ResourceLocation.tryParse(appearance.getString(PetPortrait.VARIANT));
+        if (key != null)
+        {
+            level().registryAccess().registryOrThrow(Registries.CAT_VARIANT)
+                .getHolder(ResourceKey.create(Registries.CAT_VARIANT, key))
+                .ifPresent(this::setVariant);
+        }
     }
 
     @Override
