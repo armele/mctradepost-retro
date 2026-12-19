@@ -137,6 +137,7 @@ public final class ModBuildingsInitializer
             petShopBuilder.addBuildingModuleProducer(MCTPBuildingModules.PET_TRAINING);
             petShopBuilder.addBuildingModuleProducer(MCTPBuildingModules.HERD_ANIMALS);
             petShopBuilder.addBuildingModuleProducer(MCTPBuildingModules.PET_ASSIGNMENT);
+            petShopBuilder.addBuildingModuleProducer(BuildingModules.MIN_STOCK);
             petShopBuilder.addBuildingModuleProducer(BuildingModules.STATS_MODULE);
             ModBuildings.petshop = petShopBuilder.createBuildingEntry();
 

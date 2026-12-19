@@ -8,14 +8,13 @@ import java.util.Optional;
 import javax.annotation.Nonnull;
 
 import org.slf4j.Logger;
+import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.api.entity.pets.PetFeeding;
 import com.deathfrog.mctradepost.api.util.ItemHandlerHelpers;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.api.util.PathingUtil;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
-import com.deathfrog.mctradepost.core.entity.ai.workers.crafting.EntityAIWorkAnimalTrainer;
-import com.minecolonies.api.crafting.ItemStorage;
 import com.minecolonies.api.util.IItemHandlerCapProvider;
 import com.minecolonies.api.util.InventoryUtils;
 import com.mojang.logging.LogUtils;
@@ -24,7 +23,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
@@ -38,6 +36,8 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
     private static final String NBT_LAST_RUN_DAY = "mctradepost:walk_to_work_last_day";
     private final P mob;
     private BlockPos targetPos;
+    private static final int SUPPLY_RECHECK_TICKS = 200;
+    private long nextSupplyCheck;
     private final double speedModifier;
     private final double stopDistanceSq; // squared distance to stop
     private boolean emergencyThisRun = false;
@@ -66,48 +66,36 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
     }
 
     /**
-     * Determines if the goal can be used.
-     * 
-     * This goal can be used if the pet is not on the client side, if the target position is not BlockPos.ZERO, if the chunk is loaded, and if one of the following conditions is true:
-     * - the pet is injured 
-     * - it is daytime and the pet has not already been to the work location today, and it is not within the stop distance of the target position.
-     * 
-     * @return true if the goal can be used, false otherwise
+     * Allows a daily visit and additional trips for injured pets that have exhausted their kibble.
+     *
+     * @return whether the pet can visit its loaded work location now
      */
     @Override
     public boolean canUse()
     {
-        if (mob.level().isClientSide()) return false;
-        if (!mob.isAlive()) return false;
-
-        final BlockPos localTargetPos = this.targetPos;
-
-        if (BlockPos.ZERO.equals(localTargetPos) || localTargetPos == null) return false;
-    
-        if (!mob.level().isLoaded(localTargetPos)) return false; 
-        if (!mob.level().isInWorldBounds(localTargetPos)) return false; 
-
-        final long timeOfDay = mob.level().getDayTime() % 24000L;
-
-        long today = currentDay();
-        if (hasRunToday(today)) return false;
-
-        // Emergency case: run any time of day if injured and no run made today.
-        emergencyThisRun = mob.getHealth() < mob.getMaxHealth();
-        if (emergencyThisRun)
-        {
-            TraceUtils.dynamicTrace(TRACE_PETOTHERGOALS, () -> LOGGER.info("Pet {} WalkToWorkPositionGoal.canUse: Emergency run to: {}", mob.getUUID(), targetPos));
-
-            return true;
-        }
-
-        // Otherwise run only during the day.
-        if (timeOfDay >= 12000)
+        Level level = mob.level();
+        BlockPos work = mob.getWorkLocation();
+        if (level.isClientSide() || !mob.isAlive() || work == null || BlockPos.ZERO.equals(work)
+            || targetPos == null || !level.isInWorldBounds(targetPos) || !level.isLoaded(work))
         {
             return false;
         }
 
-        return !isWithinDistance();
+        emergencyThisRun = mob.getHealth() < mob.getMaxHealth() && PetFeeding.missingKibble(mob) == PetFeeding.RESERVE;
+        if (!hasRunToday(currentDay()))
+        {
+            return emergencyThisRun || (level.getDayTime() % 24000L < 12000 && !isWithinDistance());
+        }
+
+        if (!emergencyThisRun || level.getGameTime() < nextSupplyCheck)
+        {
+            return false;
+        }
+
+        nextSupplyCheck = level.getGameTime() + SUPPLY_RECHECK_TICKS;
+        Optional<IItemHandlerCapProvider> provider = ItemHandlerHelpers.getProvider(level, work, null);
+        return provider.isPresent()
+            && InventoryUtils.getItemCountInItemHandler(provider.get().getItemHandlerCap(), MCTradePostMod.KIBBLE.get()) > 0;
     }
 
     /**
@@ -154,11 +142,7 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
         return !isWithinDistance() && !mob.getNavigation().isDone();
     }
     /**
-     * Executes the tick logic for this goal. This function is called once per tick for the AI to perform its actions. 
-     * It checks if the pet is within the stopping distance of the target position, and if so, attempts to pick up 
-     * food from the work location if there is any.
-     * <p>
-     * If food is found, it is transferred into the pet's inventory and the AI's "emergency" mode is turned off.
+     * Retries navigation to the work location and picks up enough kibble to fill the pet's reserve on arrival.
      */
     @Override
     public void tick()
@@ -170,7 +154,10 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
         final P localMob = mob;
         final Level localLevel = localMob.level();
 
-        if (localLevel == null || localLevel.isClientSide()) return;
+        if (localLevel == null || localLevel.isClientSide())
+        {
+            return;
+        }
 
         if (localLastProgress == null)
         {
@@ -195,15 +182,27 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
             return;
         }
 
-        if (localTargetPos == null || localTargetPos.equals(BlockPos.ZERO)) return;
+        if (localTargetPos == null || localTargetPos.equals(BlockPos.ZERO))
+        {
+            return;
+        }
 
         if (isWithinDistance())
         {
-            if (chestCheckCooldown-- > 0) return;
+            if (chestCheckCooldown-- > 0)
+            {
+                return;
+            }
             // scan every 5 ticks
             chestCheckCooldown = 5; 
 
-            BlockEntity be = localMob.level().getBlockEntity(localTargetPos);
+            BlockPos work = localMob.getWorkLocation();
+            if (work == null || BlockPos.ZERO.equals(work))
+            {
+                return;
+            }
+
+            BlockEntity be = localLevel.getBlockEntity(work);
 
             if (be == null)
             {
@@ -213,7 +212,7 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
             TraceUtils.dynamicTrace(TRACE_PETOTHERGOALS, () -> LOGGER.info("Pet {} Looking for food in the work location.", localMob.getUUID()));
 
             // Pick up food from the working location if there is any
-            Optional<IItemHandlerCapProvider> optProvider = ItemHandlerHelpers.getProvider(localLevel, localTargetPos, null);
+            Optional<IItemHandlerCapProvider> optProvider = ItemHandlerHelpers.getProvider(localLevel, work, null);
             if (optProvider.isEmpty())
             {
                 return;
@@ -221,26 +220,15 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
 
             IItemHandlerCapProvider chestHandlerOpt = optProvider.get();
 
-            ItemStorage food = new ItemStorage(PetTypes.foodForPet(localMob.getClass()), EntityAIWorkAnimalTrainer.PETFOOD_SIZE);
-            @Nonnull Item foodItem = NullnessBridge.assumeNonnull(food.getItem());
-
-            int foodslot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(chestHandlerOpt, stack -> !stack.isEmpty() && stack.is(foodItem));
-
-            if (foodslot >= 0)
+            int missing = PetFeeding.missingKibble(localMob);
+            if (missing == 0)
             {
-                TraceUtils.dynamicTrace(TRACE_PETOTHERGOALS, () -> LOGGER.info("Pet {} Picking up some food.", localMob.getUUID()));
-                boolean gotFood = InventoryUtils.transferItemStackIntoNextBestSlotFromProvider(chestHandlerOpt, foodslot, localMob.getInventory());
-
-                if (gotFood)
-                {
-                    feedingTries = MAX_TRIES; // No need to try more.
-                    be.setChanged();
-                }
-                else
-                {
-                    feedingTries++;
-                }
-
+                feedingTries = MAX_TRIES;
+            }
+            else if (PetFeeding.transferKibble(chestHandlerOpt.getItemHandlerCap(), localMob.getInventory(), missing))
+            {
+                feedingTries = MAX_TRIES;
+                be.setChanged();
             }
             else
             {
@@ -249,7 +237,10 @@ public class WalkToWorkPositionGoal<P extends Animal & ITradePostPet> extends Go
         }
         else
         {
-            if (retryCooldown > 0) retryCooldown--;
+            if (retryCooldown > 0)
+            {
+                retryCooldown--;
+            }
 
             if ((pathTries < MAX_TRIES) && localMob.getNavigation().isDone() && retryCooldown <= 0)
             {

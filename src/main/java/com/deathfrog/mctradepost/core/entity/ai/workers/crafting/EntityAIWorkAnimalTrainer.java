@@ -13,7 +13,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -24,7 +23,7 @@ import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.entity.pets.PetHelper;
 import com.deathfrog.mctradepost.api.entity.pets.PetData;
 import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.api.entity.pets.PetFeeding;
 import com.deathfrog.mctradepost.api.research.MCTPResearchConstants;
 import com.deathfrog.mctradepost.api.util.ItemHandlerHelpers;
 import com.deathfrog.mctradepost.api.util.EconomicReductionReason;
@@ -98,7 +97,6 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
     public static final int PETCHECK_FREQUENCY = 20;
     public static final int RAISE_FREQUENCY = 20;
-    public static final int PETFOOD_SIZE = 8;
 
     private List<ITradePostPet> hungryPets = new ArrayList<>();
     private Map<BlockPos, Long> workStations = new HashMap<BlockPos, Long>();
@@ -301,13 +299,9 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
 
         for (ITradePostPet pet : building.getPets())
         {
-            if (pet instanceof Animal animal)
+            if (kibbleNeeded(pet) > 0)
             {
-                if (animal.getHealth() < animal.getMaxHealth())
-                {
-                    TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Pet {} needs to be fed.", animal));
-                    hungryPets.add(pet);
-                }
+                hungryPets.add(pet);
             }
 
             BlockPos pwBlockPos = pet.getWorkLocation();
@@ -357,10 +351,11 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
     }
 
     /**
-     * If we have hungry pets, find the food they want.  First in the worker inventory,
-     * then in the building inventory and ordered from the warehouse if necessary.
-     * @return the next AI state to transition to.
+     * Selects an injured pet with an undersupplied work location and gathers kibble or requests one batch.
+     *
+     * @return the delivery state when supplies are available, the current state while walking, or the decision state
      */
+    @SuppressWarnings("null")
     public IAIState gatherPetFood()
     {
         if (hungryPets.isEmpty())
@@ -373,85 +368,53 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
             return getState();
         }
 
-        boolean hasFoodToDistribute = false;
-
+        Item kibble = MCTradePostMod.KIBBLE.get();
         for (ITradePostPet pet : hungryPets)
         {
-
-            if (pet.getPetData() == null)
-            {
-                continue;
-            }
-                    
-            currentTargetPet = pet;
-
-            Item food = PetTypes.foodForPet(currentTargetPet.getPetData().getAnimal().getClass());
-
-            if (food == null)
+            int needed = kibbleNeeded(pet);
+            if (needed <= 0)
             {
                 continue;
             }
 
-            if (hasEnoughFoodAtWorkLocation(pet, food))
+            int onHand = InventoryUtils.getItemCountInItemHandler(worker.getCitizenData().getInventory(), kibble);
+            if (onHand < needed)
             {
-                TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Skipping pet food delivery for {}; {} already has at least {} food at {}.",
-                    pet.getPetData().getAnimal(), food, PETFOOD_SIZE, pet.getWorkLocation()));
-                continue;
-            }
-
-            int onHand = InventoryUtils.getItemCountInItemHandler(worker.getCitizenData().getInventory(), food);
-
-            if (onHand < PETFOOD_SIZE)
-            {
-                int inStock = InventoryUtils.getItemCountInItemHandler(building.getItemHandlerCap(), food);
-
-                if (inStock >= PETFOOD_SIZE)
+                int inStock = InventoryUtils.getItemCountInItemHandler(building.getItemHandlerCap(), kibble);
+                int take = Math.min(inStock, needed - onHand);
+                if (take > 0 && checkAndTransferFromHut(new ItemStack(kibble, take)))
                 {
-                     if (this.checkAndTransferFromHut(new ItemStack(food, PETFOOD_SIZE)))
-                     {
-                         hasFoodToDistribute = true;
-                     }
-                }
-                else
-                {
-                    boolean alreadyRequested = false;
-                    final ImmutableList<IRequest<? extends Stack>> openRequests = building.getOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(Stack.class));
-                    for (final IRequest<? extends Stack> request : openRequests)
-                    {
-                        if (request.getRequest().getStack().is(food))
-                        {
-                            alreadyRequested = true;
-                            break;
-                        }
-                    }
-
-                    if (!alreadyRequested)
-                    {
-                        final ItemStack requestStack = new ItemStack(food);
-                        TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Requesting {} from warehouse.", requestStack.getHoverName()));
-
-                        worker.getCitizenData().createRequestAsync(new Stack(requestStack, PETFOOD_SIZE, 2));
-                    }
+                    onHand += take;
                 }
             }
-            else
-            {
-                hasFoodToDistribute = true;
-            }
-        }
 
-        if (hasFoodToDistribute)
-        {
-            return AnimalTrainerStates.FEED_PET;
+            if (onHand > 0)
+            {
+                currentTargetPet = pet;
+                return AnimalTrainerStates.FEED_PET;
+            }
+
+            final ImmutableList<IRequest<? extends Stack>> requests =
+                building.getOpenRequestsOfType(worker.getCitizenData().getId(), TypeToken.of(Stack.class));
+            for (IRequest<? extends Stack> request : requests)
+            {
+                if (request.getRequest().getStack().is(kibble))
+                {
+                    return DECIDE;
+                }
+            }
+
+            worker.getCitizenData().createRequestAsync(new Stack(new ItemStack(kibble), PetFeeding.RESERVE, 2));
+            return DECIDE;
         }
 
         return DECIDE;
     }
 
-
     /**
-     * Provide the pet with food at its working location if it is injured. 
-     * @return the next AI state to transition to.
+     * Tops up the injured pet's combined carried and staged kibble reserve on arrival.
+     *
+     * @return the current state while walking, the decision state for an invalid target, or the dumping state after delivery
      */
     public IAIState feedPet()
     {
@@ -494,36 +457,11 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
         IItemHandlerCapProvider chestHandlerOpt = optProvider.get();
         unloadWorkLocation(currentTargetPetWorkLocation);
         
-        // Put the food into the work location
-        Item foodItem = PetTypes.foodForPet(currentTargetPet.getPetData().getAnimal().getClass());
-        if (foodItem == null)
+        int foodToDeliver = kibbleNeeded(currentTargetPet);
+        if (foodToDeliver > 0)
         {
-            currentTargetPet = null;
-            return DECIDE;
-        }
-
-        ItemStorage food = new ItemStorage(foodItem, PETFOOD_SIZE);
-        int foodAlreadyPresent = getFoodCountAtWorkLocation(currentTargetPetWorkLocation, foodItem);
-        int foodToDeliver = Math.max(0, PETFOOD_SIZE - foodAlreadyPresent);
-
-        if (foodToDeliver <= 0)
-        {
-            TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Skipping pet food delivery to {}; {} food already staged.",
-                currentTargetPetWorkLocation, foodAlreadyPresent));
-            currentTargetPet = null;
-            return DECIDE;
-        }
-
-        int foodslot = InventoryUtils.findFirstSlotInProviderNotEmptyWith(worker, stack -> Objects.equals(new ItemStorage(stack), food));
-        IItemHandler chestHandler = chestHandlerOpt.getItemHandlerCap();
-
-        if (foodslot >= 0 && chestHandler != null)
-        {
-            TraceUtils.dynamicTrace(TRACE_ANIMALTRAINER, () -> LOGGER.info("Delivering pet food to {}.", currentTargetPet.getWorkLocation()));
-            
-            boolean delivered = transferFoodToWorkLocation(foodslot, chestHandler, foodToDeliver);
-
-            if (delivered)
+            IItemHandler chestHandler = chestHandlerOpt.getItemHandlerCap();
+            if (PetFeeding.transferKibble(worker.getItemHandlerCap(), chestHandler, foodToDeliver))
             {
                 StatsUtil.trackStat(building, PETS_FED, 1);
                 worker.getCitizenExperienceHandler().addExperience(1.0);
@@ -662,8 +600,7 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
         }
 
         IItemHandlerCapProvider chestHandlerOpt = optProvider.get();
-        Item expectedFood = getAssignedPetFood(workLocation);
-        int keptFood = 0;
+        int remaining = hasAssignedPet(workLocation) ? PetFeeding.RESERVE : 0;
 
         // Unload everything in the work location except one staged batch of the assigned pet's food.
         for (int i = 0; i < chestHandlerOpt.getItemHandlerCap().getSlots(); i++)
@@ -674,18 +611,13 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
                 continue;
             }
 
-            if (expectedFood != null && stack.is(expectedFood))
+            int keep = PetFeeding.protectedCount(stack, remaining);
+            remaining -= keep;
+            if (keep > 0)
             {
-                int foodToKeepFromStack = Math.max(0, PETFOOD_SIZE - keptFood);
-                if (foodToKeepFromStack >= stack.getCount())
-                {
-                    keptFood += stack.getCount();
-                    continue;
-                }
-
-                keptFood += foodToKeepFromStack;
-                int excessFood = stack.getCount() - foodToKeepFromStack;
-                if (!InventoryUtils.transferXOfItemStackIntoNextFreeSlotInItemHandler(chestHandlerOpt.getItemHandlerCap(), i, excessFood, worker.getItemHandlerCap()))
+                int excess = stack.getCount() - keep;
+                if (excess > 0 && !InventoryUtils.transferXOfItemStackIntoNextFreeSlotInItemHandler(
+                    chestHandlerOpt.getItemHandlerCap(), i, excess, worker.getItemHandlerCap()))
                 {
                     break;
                 }
@@ -717,83 +649,53 @@ public class EntityAIWorkAnimalTrainer extends AbstractEntityAICrafting<JobAnima
         return level != null && PetRoles.HAULING.equals(PetData.roleFromPosition(level, workLocation));
     }
 
-    /**
-     * Checks whether the pet's assigned work location already has a full staged batch of the requested food.
-     *
-     * @param pet the pet whose work location should be inspected.
-     * @param food the food item expected by the pet.
-     * @return true when the work location contains at least {@link #PETFOOD_SIZE} matching food items.
-     */
-    private boolean hasEnoughFoodAtWorkLocation(@Nonnull ITradePostPet pet, @Nonnull Item food)
+    private int kibbleNeeded(ITradePostPet pet)
     {
-        BlockPos workLocation = pet.getWorkLocation();
-        return workLocation != null && !BlockPos.ZERO.equals(workLocation) && getFoodCountAtWorkLocation(workLocation, food) >= PETFOOD_SIZE;
+        if (!(pet instanceof Animal animal) || !animal.isAlive() || animal.getHealth() >= animal.getMaxHealth())
+        {
+            return 0;
+        }
+
+        BlockPos location = pet.getWorkLocation();
+        if (location == null || BlockPos.ZERO.equals(location))
+        {
+            return 0;
+        }
+
+        int missing = PetFeeding.missingKibble(pet);
+        if (missing == 0)
+        {
+            return 0;
+        }
+
+        Level localLevel = worker.level();
+        if (localLevel == null)
+        {
+            return 0;
+        }
+
+        Optional<IItemHandlerCapProvider> provider = ItemHandlerHelpers.getProvider(localLevel, location, null);
+        if (provider.isEmpty())
+        {
+            return 0;
+        }
+
+        int staged = InventoryUtils.getItemCountInItemHandler(provider.get().getItemHandlerCap(), MCTradePostMod.KIBBLE.get());
+        return Math.max(0, missing - staged);
     }
 
-    /**
-     * Counts matching food items currently staged in a pet work location inventory.
-     *
-     * @param workLocation the block position of the pet work location.
-     * @param food the food item to count, or null when no valid pet food is known.
-     * @return the number of matching food items present, or 0 if the location has no accessible inventory.
-     */
-    private int getFoodCountAtWorkLocation(@Nonnull BlockPos workLocation, @Nullable Item food)
-    {
-        if (food == null)
-        {
-            return 0;
-        }
-
-        Level level = worker.level();
-        if (level == null)
-        {
-            return 0;
-        }
-
-        Optional<IItemHandlerCapProvider> optProvider = ItemHandlerHelpers.getProvider(level, workLocation, null);
-        if (optProvider.isEmpty())
-        {
-            return 0;
-        }
-
-        return InventoryUtils.getItemCountInItemHandler(optProvider.get().getItemHandlerCap(), food);
-    }
-
-    /**
-     * Resolves the food item expected by the pet currently assigned to a work location.
-     *
-     * @param workLocation the work location to match against the building's registered pets.
-     * @return the assigned pet's food item, or null when no assigned pet or food mapping can be found.
-     */
-    @Nullable
-    private Item getAssignedPetFood(@Nonnull BlockPos workLocation)
+    private boolean hasAssignedPet(@Nonnull BlockPos workLocation)
     {
         for (ITradePostPet pet : building.getPets())
         {
-            if (pet == null || !workLocation.equals(pet.getWorkLocation()) || pet.getPetData() == null)
+            if (pet != null && workLocation.equals(pet.getWorkLocation()))
             {
-                continue;
+                return true;
             }
-
-            return PetTypes.foodForPet(pet.getPetData().getAnimal().getClass());
         }
 
-        return null;
+        return false;
     }
-
-    /**
-     * Transfers up to the requested number of food items from the trainer inventory to a work location inventory.
-     *
-     * @param workerSlot the trainer inventory slot containing the food.
-     * @param targetInventory the work location inventory receiving the food.
-     * @param maxCount the maximum number of items to transfer.
-     * @return true if the requested amount was transferred.
-     */
-    private boolean transferFoodToWorkLocation(int workerSlot, @Nonnull IItemHandler targetInventory, int maxCount)
-    {
-        return InventoryUtils.transferXOfItemStackIntoNextFreeSlotInItemHandler(worker.getItemHandlerCap(), workerSlot, maxCount, targetInventory);
-    }
-
 
     /**
      * Attempts eligible pet and livestock offers, returning reserved items if acquisition fails.

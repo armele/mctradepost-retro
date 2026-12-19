@@ -491,6 +491,9 @@ public class MCTradePostMod
     public static final DeferredItem<ScrapPileItem> SCRAP_PILE = ITEMS.register("scrap_pile",
         () -> new ScrapPileItem(new Item.Properties()));
 
+    public static final DeferredItem<Item> KIBBLE = ITEMS.register("kibble",
+        () -> new Item(new Item.Properties()));
+
     public static final DeferredItem<Item> PET_WASTE = ITEMS.register("pet_waste",
         () -> new Item(new Item.Properties()));
 
@@ -1386,7 +1389,7 @@ public class MCTradePostMod
     @SuppressWarnings("null")
     public static final DeferredRegister<CreativeModeTab> CREATIVE_MODE_TABS = DeferredRegister.create(Registries.CREATIVE_MODE_TAB, MODID);
 
-    // Creates a creative tab with the id "examplemod:example_tab" for the example item, that is placed after the combat tab
+    // Creates a creative tab that is placed after the combat tab
     @SuppressWarnings("null")
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> TRADEPOST_TAB = CREATIVE_MODE_TABS.register(CREATIVE_TRADEPOST_TABNAME, () -> CreativeModeTab.builder()
             .title(Component.translatable("itemGroup:mctradepost")) //The language key for the title of your CreativeModeTab
@@ -1402,6 +1405,7 @@ public class MCTradePostMod
                 output.accept(GASIFIER_ITEM.get());
                 output.accept(LIFTING_GAS_BUCKET.get());
                 output.accept(SCRAP_PILE.get());
+                output.accept(KIBBLE.get());
                 output.accept(PET_WASTE.get());
             }).build());
 

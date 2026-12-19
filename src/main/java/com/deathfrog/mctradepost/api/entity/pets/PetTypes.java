@@ -8,7 +8,6 @@ import com.minecolonies.api.blocks.ModBlocks;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -129,46 +128,6 @@ public enum PetTypes
             }
         }
         return null;
-    }
-
-    /**
-     * Gets the food item that is used to tame or feed a pet of the given class.
-     * 
-     * @param petClass the class of the pet to get the food for
-     * @return the food item that is used to tame a pet of the given class, or null if no such pet is registered
-     */
-    public static Item foodForPet(Class<? extends Animal> petClass)
-    {
-        for (PetTypes type : PetTypes.values())
-        {
-            if (type.getPetClass().isAssignableFrom(petClass))
-            {
-                return type.getTrainingItem().getItem();
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Checks if the given item stack is a food item for a pet.
-     * <p>This method checks if the item in the given item stack is equal to any of the food items registered in the
-     * <code>PetTypes</code> enum. If it is, the method returns <code>true</code>; otherwise, it returns <code>false</code>.
-     * <p>This method is used by the <code>EatFromInventoryHealGoal</code> to check if a pet has food in its inventory.
-     * 
-     * @param stack the item stack to check
-     * @return whether the item in the given item stack is a food item for a pet
-     */
-    public static boolean isPetFood(ItemStack stack)
-    {
-        for (PetTypes type : PetTypes.values())
-        {
-            if (type.getTrainingItem().getItem().equals(stack.getItem()))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

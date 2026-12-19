@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {
+      "tag": "mctradepost:kibble_ingredients"
+    },
+    {
+      "tag": "mctradepost:kibble_ingredients"
+    },
+    {
+      "item": "minecraft:kelp"
+    },
+    {
+      "item": "mctradepost:immersion_blender"
+    }
+  ],
+  "result": {
+    "count": 4,
+    "id": "mctradepost:kibble"
+  }
+}

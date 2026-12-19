@@ -12,7 +12,7 @@ import org.slf4j.Logger;
 
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.api.entity.pets.PetFeeding;
 import com.deathfrog.mctradepost.api.util.ItemHandlerHelpers;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
@@ -24,7 +24,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.animal.Animal;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -221,18 +220,16 @@ public class HaulInventoryToWarehouseGoal<P extends Animal & ITradePostPet> exte
     private boolean hasDeliverablePetInventory()
     {
         IItemHandler inventory = pet.getInventory();
-        Item petFood = PetTypes.foodForPet(pet.getClass());
-        int foodToKeep = petFood == null ? 0 : maxFoodToKeep(petFood);
-        int foodSeen = 0;
-
+        int remaining = PetFeeding.RESERVE;
         for (int slot = 0; slot < inventory.getSlots(); slot++)
         {
             ItemStack stack = inventory.getStackInSlot(slot);
-            if (stack.isEmpty()) continue;
-            if (petFood == null || !stack.is(petFood)) return true;
-
-            foodSeen += stack.getCount();
-            if (foodSeen > foodToKeep) return true;
+            int keep = PetFeeding.protectedCount(stack, remaining);
+            if (stack.getCount() > keep)
+            {
+                return true;
+            }
+            remaining -= keep;
         }
 
         return false;
@@ -300,8 +297,7 @@ public class HaulInventoryToWarehouseGoal<P extends Animal & ITradePostPet> exte
         IItemHandler targetInventory = targetBuilding.getItemHandlerCap();
         if (targetInventory == null) return false;
 
-        boolean changed = deliverNonFood(targetInventory);
-        changed = deliverExcessPetFood(targetInventory) || changed;
+        boolean changed = PetFeeding.unloadCargo(pet.getInventory(), targetInventory);
 
         if (changed)
         {
@@ -326,107 +322,6 @@ public class HaulInventoryToWarehouseGoal<P extends Animal & ITradePostPet> exte
         }
 
         return trainerBuilding;
-    }
-
-    /**
-     * Delivers everything but one stack of food to the target inventory.
-     * 
-     * @param targetInventory
-     * @return
-     */
-    @SuppressWarnings("null")
-    private boolean deliverNonFood(@Nonnull IItemHandler targetInventory)
-    {
-        IItemHandler petInventory = pet.getInventory();
-        Item petFood = PetTypes.foodForPet(pet.getClass());
-        boolean changed = false;
-
-        for (int slot = 0; slot < petInventory.getSlots(); slot++)
-        {
-            ItemStack stack = petInventory.getStackInSlot(slot);
-            if (stack.isEmpty() || (petFood != null && stack.is(petFood))) continue;
-
-            ItemStack remainder = ItemHandlerHelper.insertItemStacked(targetInventory, stack.copy(), false);
-            if (remainder.getCount() != stack.getCount())
-            {
-                pet.getInventory().setStackInSlot(slot, remainder);
-                changed = true;
-            }
-        }
-
-        return changed;
-    }
-
-    /**
-     * If there is more than one stack of pet food, deliver that extra amount to the target inventory.
-     * 
-     * @param targetInventory
-     * @return
-     */
-    @SuppressWarnings("null")
-    private boolean deliverExcessPetFood(@Nonnull IItemHandler targetInventory)
-    {
-        Item petFood = PetTypes.foodForPet(pet.getClass());
-        if (petFood == null) return false;
-
-        int firstFoodSlot = -1;
-        int foodStackLimit = maxFoodToKeep(petFood);
-        boolean changed = false;
-
-        for (int slot = 0; slot < pet.getInventory().getSlots(); slot++)
-        {
-            ItemStack stack = pet.getInventory().getStackInSlot(slot);
-            if (stack.isEmpty() || !stack.is(petFood)) continue;
-
-            if (firstFoodSlot < 0)
-            {
-                firstFoodSlot = slot;
-                if (stack.getCount() <= foodStackLimit)
-                {
-                    continue;
-                }
-
-                ItemStack excess = stack.copyWithCount(stack.getCount() - foodStackLimit);
-                ItemStack remainder = ItemHandlerHelper.insertItemStacked(targetInventory, excess, false);
-                int delivered = excess.getCount() - remainder.getCount();
-                if (delivered <= 0) continue;
-
-                stack.setCount(foodStackLimit + remainder.getCount());
-                pet.getInventory().setStackInSlot(slot, stack);
-                changed = true;
-                continue;
-            }
-
-            ItemStack keptFood = pet.getInventory().getStackInSlot(firstFoodSlot);
-            int roomInKeptStack = Math.max(0, foodStackLimit - keptFood.getCount());
-            if (roomInKeptStack > 0)
-            {
-                int movedToKeptStack = Math.min(roomInKeptStack, stack.getCount());
-                keptFood.grow(movedToKeptStack);
-                stack.shrink(movedToKeptStack);
-                pet.getInventory().setStackInSlot(firstFoodSlot, keptFood);
-                pet.getInventory().setStackInSlot(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
-                changed = true;
-            }
-
-            if (stack.isEmpty()) continue;
-
-            ItemStack toDeliver = stack.copy();
-            ItemStack remainder = ItemHandlerHelper.insertItemStacked(targetInventory, toDeliver, false);
-            int delivered = toDeliver.getCount() - remainder.getCount();
-            if (delivered <= 0) continue;
-
-            stack.shrink(delivered);
-            pet.getInventory().setStackInSlot(slot, stack.isEmpty() ? ItemStack.EMPTY : stack);
-            changed = true;
-        }
-
-        return changed;
-    }
-
-    private int maxFoodToKeep(@Nonnull Item petFood)
-    {
-        return petFood.getDefaultInstance().getMaxStackSize();
     }
 
     private boolean isAtTarget()

@@ -22,12 +22,11 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.entity.pets.PetRoles;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.api.entity.pets.PetFeeding;
 import com.deathfrog.mctradepost.api.util.ItemHandlerHelpers;
 import com.deathfrog.mctradepost.api.util.NullnessBridge;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
@@ -105,8 +104,8 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
     }
 
     /**
-     * Determines if the pet needs to unload its inventory at its current work location. A full stackable non-food stack triggers an
-     * early unload. Otherwise, unloading is required when the fraction of occupied inventory slots reaches the configured threshold.
+     * Determines if the pet needs to unload its inventory at its current work location. A full stack containing cargo triggers an
+     * early unload. Otherwise, unloading is required when the fraction of slots containing cargo reaches the configured threshold.
      * 
      * @return true if the pet needs to unload its inventory, false otherwise
      */
@@ -121,6 +120,7 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
         
         // TraceUtils.dynamicTrace(TRACE_PETGOALS, () -> LOGGER.info("Pet {} inventory handler: {} (hash={})", pet.getUUID(), petInventory.getClass().getName(), System.identityHashCode(petInventory)));
 
+        int remaining = PetFeeding.RESERVE;
         int occupiedSlots = 0;
         int totalSlots = petInventory.getSlots();
 
@@ -134,7 +134,9 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
             ItemStack stack = petInventory.getStackInSlot(i);
             // LOGGER.info("  Pet {} slot {}: {} x {}", pet.getUUID(), i, stack.getCount(), stack.getItem());
 
-            if (stack.isEmpty())
+            int keep = PetFeeding.protectedCount(stack, remaining);
+            remaining -= keep;
+            if (stack.getCount() <= keep)
             {
                 continue;
             }
@@ -142,7 +144,7 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
             occupiedSlots++;
 
             int stackCapacity = Math.min(stack.getMaxStackSize(), petInventory.getSlotLimit(i));
-            if (stackCapacity > 1 && stack.getCount() >= stackCapacity && !PetTypes.isPetFood(stack))
+            if (stackCapacity > 1 && stack.getCount() >= stackCapacity)
             {
                 return true;
             }
@@ -462,7 +464,7 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
     }
 
     /**
-     * Attempts to unload the entire inventory of the pet into the given block position.
+     * Transfers cargo to the given block while retaining the pet's kibble reserve.
      * <p>This method is used by the unload goal to actually transfer items from the pet's inventory to the work position. It does so
      * by attempting to merge items into the container at the target position, and if no merge is possible, attempting to place them
      * into an empty slot. Any items that cannot be unloaded are left in the pet's inventory. If any items were unloaded, the container
@@ -495,34 +497,12 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
         }
 
         IItemHandler targetHandler = optHandler.get();
-        boolean changed = false;
-
-        if (targetHandler == null) return;
-
-        for (int i = 0; i < pet.getInventory().getSlots(); i++)
+        if (targetHandler == null)
         {
-            ItemStack stack = pet.getInventory().getStackInSlot(i);
-            if (stack.isEmpty()) continue;
-
-            int preMergeCount = stack.getCount();
-
-            // Insert into any slots we can: first try merges, then empties.
-            stack = tryMergeIntoContainer(stack, targetHandler);
-            if (!stack.isEmpty())
-            {
-                stack = tryPlaceIntoEmptySlot(stack, targetHandler);
-            }
-
-            // Check if anything changed
-            if (stack.isEmpty() || preMergeCount != stack.getCount())
-            {
-                changed = true;
-            }
-
-            // Write back remaining / emptied stack
-            pet.getInventory().setStackInSlot(i, stack);
+            return;
         }
 
+        boolean changed = PetFeeding.unloadCargo(pet.getInventory(), targetHandler);
         if (changed)
         {
             BlockEntity be = serverLevel.getBlockEntity(pos);
@@ -542,38 +522,5 @@ public class UnloadInventoryToWorkLocationGoal<P extends Animal & ITradePostPet>
             return;
         }
 
-    }
-
-    /**
-     * Attempts to merge the given stack into an IItemHandler by inserting it into existing stacks that are not full and contain the
-     * same item.
-     *
-     * @param stack       the item stack to insert
-     * @param itemHandler the inventory to insert into
-     * @return the remaining item stack after attempting to merge
-     */
-    private ItemStack tryMergeIntoContainer(ItemStack stack, @Nonnull IItemHandler handler) {
-        if (stack.isEmpty()) return stack;
-
-        return ItemHandlerHelper.insertItemStacked(handler, stack, false);
-    }
-
-    /**
-     * Attempts to place the given stack into empty slots in an IItemHandler.
-     *
-     * @param stack       the item stack to place
-     * @param itemHandler the inventory to insert into
-     * @return the remaining item stack after attempting to place it
-     */
-    private ItemStack tryPlaceIntoEmptySlot(ItemStack stack, IItemHandler itemHandler)
-    {
-        for (int slot = 0; slot < itemHandler.getSlots() && !stack.isEmpty(); slot++)
-        {
-            ItemStack target = itemHandler.getStackInSlot(slot);
-            if (!target.isEmpty()) continue;
-
-            stack = itemHandler.insertItem(slot, stack, false);
-        }
-        return stack;
     }
 }

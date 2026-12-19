@@ -1,7 +1,7 @@
 package com.deathfrog.mctradepost.api.entity.pets.goals;
 
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.MCTradePostMod;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
 import com.minecolonies.api.util.InventoryUtils;
 import com.mojang.logging.LogUtils;
@@ -22,7 +22,7 @@ import java.util.Objects;
 import org.slf4j.Logger;
 
 /**
- * Pet self-heal goal: when damaged, check the pet's inventory for a matching food item, consume 1, and heal up to 2.0 health.
+ * Pet self-heal goal: when damaged, check the pet's inventory for kibble, consume 1, and heal up to 2.0 health.
  *
  * @param <P> your pet type that has an inventory via ITradePostPet#getInventory()
  */
@@ -30,11 +30,11 @@ public class EatFromInventoryHealGoal<P extends Animal & ITradePostPet> extends 
 {
     public static final Logger LOGGER = LogUtils.getLogger();
     public static final int LOG_THROTTLE = 200;
+    private static final String MISSING_INVENTORY = "No inventory found for pet: {}";
     private final P pet;
     private final int cooldownTicks;          // Minimum ticks between eats, to prevent spamming
 
     private int eatTickCooldown = 0;
-    private Item foodItem = null;
 
     private int logThrottleCounter = 0;
     
@@ -51,7 +51,7 @@ public class EatFromInventoryHealGoal<P extends Animal & ITradePostPet> extends 
     }
 
     /**
-     * Determines if the eat-from-inventory goal can be used. This goal can be used if the pet is injured and there is a matching food item in its inventory.
+     * Determines if the eat-from-inventory goal can be used. This goal can be used if the pet is injured and there is kibble in its inventory.
      * The cooldown period must have elapsed since the last use.
      * <p>
      * This goal is a one-shot behavior, not a continuous goal.
@@ -60,7 +60,10 @@ public class EatFromInventoryHealGoal<P extends Animal & ITradePostPet> extends 
     @Override
     public boolean canUse()
     {
-        if (!pet.isAlive() || pet.level().isClientSide()) return false;
+        if (!pet.isAlive() || pet.level().isClientSide())
+        {
+            return false;
+        }
 
         // Only when actually injured
         if (pet.getHealth() >= pet.getMaxHealth()) 
@@ -80,20 +83,11 @@ public class EatFromInventoryHealGoal<P extends Animal & ITradePostPet> extends 
 
         eatTickCooldown = cooldownTicks;
 
-        if (foodItem == null)
-        {
-            foodItem = PetTypes.foodForPet(pet.getClass());
-            if (foodItem == null) 
-            {
-                LOGGER.warn("No food item is registered for pet class: {}", pet.getClass().getName());
-                return false;
-            }
-        }
-
+        Item foodItem = MCTradePostMod.KIBBLE.get();
         IItemHandler inv = pet.getInventory();
         if (inv == null) 
         {
-            LOGGER.warn("No inventory found for pet: {}", pet.getClass().getName());
+            LOGGER.warn(MISSING_INVENTORY, pet.getClass().getName());
             return false;
         }
 
@@ -159,39 +153,17 @@ public class EatFromInventoryHealGoal<P extends Animal & ITradePostPet> extends 
     }
 
 
-    /**
-     * Helper to consume one of the food item and heal the pet.
-     * <p>
-     * This is called by the goal when it is time to actually eat one of the food items.
-     * <p>
-     * The method will first simulate taking one of the item to ensure it can be taken.
-     * If the item can be taken, it will actually remove one of the item, heal the pet
-     * by up to 2.0 health, and play a small eat sound.
-     *
-     * @param entity the pet to heal
-     * @param slot   the slot to take the item from
-     * @param food   the food item to take (used for logging and for checking if the
-     *               item is actually the food we want)
-     */
+    @SuppressWarnings("null")
     private void consumeOneAndHeal()
     {
-        TraceUtils.dynamicTrace(TRACE_PETOTHERGOALS, () -> LOGGER.info("Healing pet - food: {}.", foodItem));
-
         IItemHandler inv = pet.getInventory();
         if (inv == null) 
         {
-            LOGGER.warn("No inventory found for pet: {}", pet.getClass().getName());
+            LOGGER.warn(MISSING_INVENTORY, pet.getClass().getName());
             return;
         }
 
-        if (foodItem == null)
-        {
-            return;
-        }
-
-        final Item nnFoodItem = Objects.requireNonNull(foodItem, "foodItem");
-        boolean didEat = InventoryUtils.attemptReduceStackInItemHandler(pet.getInventory(), new ItemStack(nnFoodItem, 1), 1);
-
+        boolean didEat = InventoryUtils.attemptReduceStackInItemHandler(inv, new ItemStack(MCTradePostMod.KIBBLE.get()), 1);
         if (!didEat)
         {
             return;
