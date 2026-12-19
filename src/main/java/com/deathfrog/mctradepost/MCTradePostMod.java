@@ -18,6 +18,7 @@ import com.deathfrog.mctradepost.api.entity.WagonEntity;
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.entity.pets.PetAxolotl;
 import com.deathfrog.mctradepost.api.entity.pets.PetCat;
+import com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry;
 import com.deathfrog.mctradepost.api.entity.pets.PetFox;
 import com.deathfrog.mctradepost.api.entity.pets.PetDragon;
 import com.deathfrog.mctradepost.api.entity.pets.PetParrot;
@@ -1536,6 +1537,7 @@ public class MCTradePostMod
                 return;
             }
 
+            PetTypeRegistry.registerBuiltIns();
             LOGGER.info("Registering MCTradePost request factories...");
 
             StandardFactoryController.getInstance().registerNewFactory(new OutpostRequestResolverFactory());

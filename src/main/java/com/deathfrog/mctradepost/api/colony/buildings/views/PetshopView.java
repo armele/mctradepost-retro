@@ -8,8 +8,7 @@ import javax.annotation.Nonnull;
 import org.jetbrains.annotations.NotNull;
 
 import com.deathfrog.mctradepost.api.entity.pets.PetData;
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
-import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
+import com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry;
 import com.google.common.collect.ImmutableList;
 import com.minecolonies.api.colony.IColonyView;
 import com.minecolonies.core.colony.buildings.views.AbstractBuildingView;
@@ -29,7 +28,8 @@ public class PetshopView extends AbstractBuildingView
     }
 
     /**
-     * Deserializes the given byte buffer into the petshop view. It first deserializes the superclass, and then reads the size of the pet list, and then for each entry in the list, it reads an NBTTagCompound from the buffer and deserializes it into a {@link ITradePostPet} object
+     * Rebuilds the assignment list, skipping unavailable pet types without changing server records.
+     *
      * @param buf the byte buffer to deserialize
      */
     @Override
@@ -45,10 +45,12 @@ public class PetshopView extends AbstractBuildingView
             if (compound != null)
             {   
                 String animalType = compound.getString(PetData.TAG_ANIMAL_TYPE);
-                PetTypes petType = PetTypes.fromPetString(animalType);
-                PetData<?> pet = PetTypes.createPetDataForType(petType, compound);
-
-                pets.add(pet);
+                if (PetTypeRegistry.resolve(animalType) == null)
+                {
+                    continue;
+                }
+                
+                pets.add(new PetData<>(null, compound));
             }
         }
         maxPets = buf.readInt();

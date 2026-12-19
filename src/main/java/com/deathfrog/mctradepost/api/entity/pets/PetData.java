@@ -47,6 +47,7 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -127,6 +128,11 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     // After how many nudges without moving do we give the pet a pathfinding command to unstick themselves?
     public static final int STUCK_STEPS = 10;   
     public static final String TAG_ANIMAL_TYPE = "animalType";
+    private static final String EMPTY_STRING = "";
+    private static final String TAG_TRAINER = "trainerBuilding";
+    private static final String TAG_WORK_LOCATION = "workLocation";
+    private static final String TAG_ENTITY_ID = "entityId";
+    private static final String TAG_UUID = "uuid";
     
     private int watchdogGraceTicks = 0;
 
@@ -138,7 +144,7 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     protected BlockPos workLocation = BlockPos.ZERO;
     private ResourceKey<Level> dimension = null;
     private final ItemStackHandler inventory = new ItemStackHandler(BASE_INVENTORY_SIZE);
-    public PetTypes petType = null;
+    private PetDefinition petType;
     
     private Component originalName = null;
     private String lastActiveGoal = null;
@@ -147,12 +153,19 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     protected boolean goalResetInProgress = false;
     protected boolean rescueFromDeathInProgress = false;
 
+    /**
+     * Initializes live pet data using the exact registered entity type.
+     *
+     * @param animal live pet, or null when reconstructing a Pet Shop view
+     */
+    @SuppressWarnings("null")
     public PetData(P animal)
     {
         this.animal = animal;
 
-        if (animal != null) {
-            this.petType = PetTypes.fromPetClass(animal.getClass());
+        if (animal != null)
+        {
+            this.petType = PetTypeRegistry.get(animal.getType());
             this.entityUuid = animal.getUUID();
             this.entityId = animal.getId();
             animal.setPersistenceRequired();
@@ -180,13 +193,18 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
 
 
     /**
-     * Gets the name of the animal type associated with this pet.
+     * Gets the original built-in name or the translated add-on entity name.
      *
-     * @return the name of the animal type associated with this pet.
+     * @return the display name, or an empty string for an unresolved view record
      */
+    @SuppressWarnings("null")
     public @Nonnull String getAnimalType()
     {
-        return petType.getTypeName();
+        if (petType == null)
+        {
+            return animal == null ? EMPTY_STRING : animal.getType().getDescription().getString();
+        }
+        return PetTypeRegistry.displayName(petType);
     }
 
     public Component getOriginalName()
@@ -200,34 +218,33 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     }
 
     /**
-     * Serializes the state of this BaseTradePostPet into the given CompoundTag.
+     * Saves pet state using the namespaced entity identifier, including for legacy pets.
      *
      * @param compound the CompoundTag to write the BaseTradePostPet's data into.
      *                 Includes the colony ID and, if available, the position and
      *                 dimension of the associated building.
      */
+    @SuppressWarnings("null")
     public void toNBT(CompoundTag compound)
     {
-        BlockPosUtil.write(compound,"trainerBuilding", trainerBuildingID);
-        BlockPosUtil.write(compound,"workLocation", workLocation);
-        String dimName = dimension != null && dimension.location() != null ? dimension.location().toString() : "";
-
-        if (dimName == null) return;
+        BlockPosUtil.write(compound, TAG_TRAINER, trainerBuildingID);
+        BlockPosUtil.write(compound, TAG_WORK_LOCATION, workLocation);
+        String dimName = dimension != null && dimension.location() != null ? dimension.location().toString() : EMPTY_STRING;
 
         compound.putString(BuildingUtil.TAG_DIMENSION, dimName);
         
         if (petType != null)
         {
-            compound.putString(TAG_ANIMAL_TYPE, this.getAnimalType());
+            compound.putString(TAG_ANIMAL_TYPE, BuiltInRegistries.ENTITY_TYPE.getKey(petType.entityType()).toString());
         }
         // compound.put("Inventory", inventory.serializeNBT(animal.level().registryAccess()));
 
-        compound.putInt("entityId", this.getEntityId());
+        compound.putInt(TAG_ENTITY_ID, this.getEntityId());
 
         final UUID localUuid = animal != null ? animal.getUUID() : entityUuid;
         if (localUuid != null)
         {
-            compound.putUUID("uuid", localUuid);
+            compound.putUUID(TAG_UUID, localUuid);
         }
 
         // --- INVENTORY (always save) ---
@@ -247,33 +264,31 @@ public class  PetData<P extends Animal & ITradePostPet & IHerdingPet>
     }
 
     /**
-     * Deserializes the NBT data for this BaseTradePostPet from the given CompoundTag.
-     * Restores the colony ID and, if available, the position and dimension of the associated building.
-     * If the building is found in the world, sets the trainer building for this pet.
+     * Restores pet state. A live entity determines its own type. View records accept
+     * both namespaced identifiers and legacy built-in names.
      *
      * @param compound the CompoundTag containing the serialized state of the BaseTradePostPet.
      */
     public void fromNBT(CompoundTag compound)
     {
-        trainerBuildingID = BlockPosUtil.read(compound, "trainerBuilding");
+        trainerBuildingID = BlockPosUtil.read(compound, TAG_TRAINER);
 
         if (trainerBuildingID == null || BlockPos.ZERO.equals(trainerBuildingID)) {
             MCTradePostMod.LOGGER.warn("Failed to deserialize pet data trainer positions from tag: {} - no position found.", compound);
             trainerBuildingID = BlockPos.ZERO;
         }
 
-        workLocation = BlockPosUtil.read(compound, "workLocation");
+        workLocation = BlockPosUtil.read(compound, TAG_WORK_LOCATION);
         if (workLocation == null)
         {
             workLocation = BlockPos.ZERO;
         }
-        petType = PetTypes.fromPetString(compound.getString("animalType"));
-        if (petType == null && animal != null)
+        if (animal == null)
         {
-            petType = PetTypes.fromPetClass(animal.getClass());
+            petType = PetTypeRegistry.resolve(compound.getString(TAG_ANIMAL_TYPE));
         }
-        entityId = compound.getInt("entityId");
-        UUID uuid = compound.hasUUID("uuid") ? compound.getUUID("uuid") : null;
+        entityId = compound.getInt(TAG_ENTITY_ID);
+        UUID uuid = compound.hasUUID(TAG_UUID) ? compound.getUUID(TAG_UUID) : null;
         this.entityUuid = uuid != null ? uuid : (animal != null ? animal.getUUID() : null);
 
 

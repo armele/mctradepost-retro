@@ -5,7 +5,8 @@ import java.util.List;
 
 import javax.annotation.Nonnull;
 
-import com.deathfrog.mctradepost.api.entity.pets.PetTypes;
+import com.deathfrog.mctradepost.api.entity.pets.PetDefinition;
+import com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry;
 
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
@@ -24,22 +25,18 @@ import net.minecraft.world.item.ItemStack;
 public record TrainingOffer(EntityType<?> entityType, @Nonnull Item item, int count, int coinCost, int exoticLevel, boolean pet)
 {
     /**
-     * Builds the fixed working pet offers in their original order.
+     * Builds working pet offers in trainer order, with built-ins first.
      *
-     * @return working pet offers
+     * @return a fresh mutable list so the trainer can append livestock offers
      */
+    @SuppressWarnings("null")
     public static List<TrainingOffer> pets()
     {
         List<TrainingOffer> result = new ArrayList<>();
-        for (PetTypes type : PetTypes.values())
+        for (PetDefinition type : PetTypeRegistry.definitions())
         {
-            ItemStack stack = type.getTrainingItem();
-            Item item = stack.getItem();
-
-            if (item == null) continue;
-
-            result.add(new TrainingOffer(type.getEntityType(), item, stack.getCount(),
-                type.getCoinCost(), type.getExoticLevel(), true));
+            result.add(new TrainingOffer(type.entityType(), type.trainingItem(), type.trainingCount(),
+                type.coinCost(), type.exoticLevel(), true));
         }
         return result;
     }

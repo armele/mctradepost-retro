@@ -1,12 +1,29 @@
-Adding Pets:
-Register the entity type in MCTradePostMod.java (constructor)
-Add the entity type to MCTradePostMode.onEntityAttributeCreation
-Register the entity renderer in MCTradePostMod.onRegisterRenderers
-Add the new pet type to the PetTypes enumeration, assign it a creation item and add it to the createPetDataForType method.
-Add the string for the pet in en_us.json (entity.mctradepost.<yournewpet>)
-Create a new pet class file at com.deathfrog.mctradepost.api.entity.pets extending the Animal the pet emulates, and implementing ITradePostPet and IHerdingPet
-Implement the methods required by those interfaces, modeling after an existing pet.
-@Override these methods of the base Animal you're modeling:
+## Add-on working pets
+
+Declare Trade Post as a required dependency. Install the add-on on both sides. Register your own entity type, attributes, client renderer, model, textures and entity translation (for example, `entity.examplemod.pet_otter`).
+
+In your mod constructor, attach a common setup listener to your mod event bus. Import `com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry`, `net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent` and `net.minecraft.world.item.Items`.
+
+```java
+modBus.addListener((FMLCommonSetupEvent event) ->
+{
+    event.enqueueWork(() ->
+    {
+        PetTypeRegistry.register(ModEntities.PET_OTTER.get(), Items.SALMON, 16, 3, 1);
+    });
+});
+```
+
+Register once during enqueued common setup with identical arguments on client and server. The example requires 16 salmon, three trade coins and Exotic research strength one. Count must be positive. Cost and research must be nonnegative. Each pet needs a unique entity type and acquisition item. Air and kibble are invalid triggers. Working pets take precedence over livestock using the same trigger. Kibble feeds all working pets.
+
+Keep the entity registry ID stable. Trade Post saves that ID in `animalType` and still reads the seven original names. Missing definitions leave saved Pet Shop records intact and hide them from the assignment list. Restoring a definition alone cannot recover an entity removed from the world.
+
+Extend `Animal` or a subclass and implement `ITradePostPet` and `IHerdingPet`. Pass your own registered entity type through to the superclass constructor. Follow an existing working pet such as `PetCat` for lifecycle integration. All managed pets can use all working blocks.
+
+For assignments while the entity is unloaded, also implement MineColonies' `IManagedAnimal` as in `PetWolf`. Follow its managed animal ID persistence, `PetAnimalManagerUtil.ensureManaged`, registration recovery and removal handling. The Pet Shop uses the colony animal manager to find unloaded pets.
+
+Override the relevant methods of the base animal.
+
 - registerGoals: Examine the super class for goals you want to retain, remove the others, and add a null-safe call to petData.assignPetGoals.
 - addAdditionalSaveData / readAdditionalSaveData: Persist petData
 - tick: implement a tick-time goal registration, which requires resetGoals() 
@@ -16,6 +33,8 @@ Implement the methods required by those interfaces, modeling after an existing p
 - getInventory and mobInteract: to allow it to have an inventory
 - dropCustomDeathLoot: to allow it to drop inventory on death.
 Based on the base animal being subclassed, evaluate what environmental adjustments might be required. (Example: making Axolotl immune to freezing damage.)
+
+Check the preview and research gate in the training tab. Train one pet, verify payment and item consumption, then assign it to a built-in and an add-on block. Restart the world and check its identity, inventory and assignment, including assignment while unloaded. Check an older save with built-in pets as well.
 
 ## Add-on pet working blocks
 

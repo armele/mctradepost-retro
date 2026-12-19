@@ -15,6 +15,7 @@ import com.deathfrog.mctradepost.MCTPConfig;
 import com.deathfrog.mctradepost.api.colony.buildings.ModBuildings;
 import com.deathfrog.mctradepost.api.colony.buildings.jobs.MCTPModJobs;
 import com.deathfrog.mctradepost.api.entity.pets.PetData;
+import com.deathfrog.mctradepost.api.entity.pets.PetTypeRegistry;
 import com.deathfrog.mctradepost.api.entity.pets.ITradePostPet;
 import com.deathfrog.mctradepost.api.util.PetRegistryUtil;
 import com.deathfrog.mctradepost.api.util.TraceUtils;
@@ -92,7 +93,8 @@ public class BuildingPetshop extends AbstractBuilding
     }
 
     /**
-     * Deserializes the state of the building from NBT, including the list of stations.
+     * Restores working locations and pet records, retaining saved data for unavailable add-ons.
+     *
      * @param provider The holder lookup provider for item and block references.
      * @param compound The compound tag containing the serialized state of the building.
      */
@@ -108,6 +110,11 @@ public class BuildingPetshop extends AbstractBuilding
         {
             if (tag instanceof CompoundTag petTag)
             {
+                String type = petTag.getString(PetData.TAG_ANIMAL_TYPE);
+                if (PetTypeRegistry.resolve(type) == null)
+                {
+                    LOGGER.warn("Keeping unavailable pet type {} in Pet Shop at {}", type, getID());
+                }
                 rememberPetData(petTag);
             }
         }
